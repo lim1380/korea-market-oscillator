@@ -117,5 +117,12 @@
     "kospi_sma125_distance_pct": -30.3453,
     "vkospi": 58.4,
     "kospi200_pcr_volume": 0.771396
+  },
+  {
+    "date": "20261127",
+    "kospi_close": 4915.68,
+    "kospi_sma125_distance_pct": -27.0363,
+    "vkospi": 59.7,
+    "kospi200_pcr_volume": 0.684154
   }
 ]

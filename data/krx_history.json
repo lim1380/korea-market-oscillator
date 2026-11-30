@@ -117,5 +117,12 @@
     "advancing_stocks": 1326,
     "declining_stocks": 1191,
     "valid_stocks": 2772
+  },
+  {
+    "date": "20261127",
+    "advancing_value_ratio_pct": 95.09,
+    "advancing_stocks": 2342,
+    "declining_stocks": 251,
+    "valid_stocks": 2771
   }
 ]
