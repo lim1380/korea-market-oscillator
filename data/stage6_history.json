@@ -106,5 +106,11 @@
     "equity_return_20d_pct": -14.2226,
     "bond_return_20d_pct": 0.3758,
     "equity_minus_bond_20d_pctpt": -14.5984
+  },
+  {
+    "date": "20261130",
+    "equity_return_20d_pct": -10.8875,
+    "bond_return_20d_pct": 0.5602,
+    "equity_minus_bond_20d_pctpt": -11.4477
   }
 ]

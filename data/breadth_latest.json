@@ -1,30 +1,30 @@
 {
-  "date": "20261127",
+  "date": "20261130",
   "observed_stocks": 2675,
   "method": "KOSPI+KOSDAQ ordinary KRX issue codes; close>SMA with current close included; prior 252 sessions for 52w close high/low; requires valid close on every relevant session",
   "breadth": {
     "20": {
-      "above_count": 1155,
-      "eligible_count": 2667,
-      "above_pct": 43.31
+      "above_count": 1604,
+      "eligible_count": 2668,
+      "above_pct": 60.12
     },
     "60": {
-      "above_count": 583,
+      "above_count": 715,
       "eligible_count": 2659,
-      "above_pct": 21.93
+      "above_pct": 26.89
     },
     "200": {
-      "above_count": 528,
+      "above_count": 565,
       "eligible_count": 2641,
-      "above_pct": 19.99
+      "above_pct": 21.39
     }
   },
-  "high_52w_count": 19,
-  "low_52w_count": 16,
-  "high_52w_pct": 0.72,
-  "low_52w_pct": 0.61,
-  "high_52w_minus_low_52w_pct": 0.11,
-  "eligible_52w_stocks": 2627,
+  "high_52w_count": 24,
+  "low_52w_count": 10,
+  "high_52w_pct": 0.91,
+  "low_52w_pct": 0.38,
+  "high_52w_minus_low_52w_pct": 0.53,
+  "eligible_52w_stocks": 2628,
   "signal_status": "not_calculated",
   "notice": "These are market breadth indicators, not the complete V13 BUY/SELL engine."
 }
