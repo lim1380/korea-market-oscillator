@@ -29,6 +29,8 @@ jobs:
   refresh-and-deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    outputs:
+      validated_dates: ${{ steps.validated_history.outputs.dates }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -118,6 +120,28 @@ jobs:
 
       - name: Validate dashboard data
         run: python scripts/validate_dashboard.py
+
+      - name: Record validated trading dates
+        id: validated_history
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          data = json.loads(
+              Path('web/data/dashboard.json').read_text(
+                  encoding='utf-8'
+              )
+          )
+
+          dates = [row['date'] for row in data['history']]
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('dates=' + json.dumps(dates, separators=(',', ':')) + '\n')
+
+          print('Validated trading dates:', len(dates))
+          PY
 
       - name: Persist historical snapshots
         id: persist
@@ -304,12 +328,16 @@ jobs:
           fi
 
       - name: Check close delay and send Telegram warning
+        id: close_check
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          REFRESH_RESULT: ${{ needs['refresh-and-deploy'].result }}
+          VALIDATED_DATES: ${{ needs['refresh-and-deploy'].outputs.validated_dates }}
         run: python3 scripts/notify_close_delay.py
 
       - name: Persist close delay alert state
+        if: ${{ !cancelled() && (steps.close_check.outcome == 'success' || steps.close_check.outcome == 'failure') }}
         shell: bash
         run: |
           FILE="data/v2/close_alert_state.json"
