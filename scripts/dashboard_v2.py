@@ -70,15 +70,68 @@ def fetch_aux(day,disabled):
     return out
 
 def metadata(day):
-    result={}
-    for m,p in MARKETS.items():
+    path = DATA / 'metadata_cache.json'
+    cache = load(path, {})
+    now = dt.datetime.now(KST)
+    result = {}
+
+    for m, p in MARKETS.items():
+        state = cache.setdefault(m, {})
+
+        # Reuse verified same-date metadata
+        if state.get('date') == day and state.get('items'):
+            result.update(state['items'])
+            print('Metadata cache hit:', m, day, flush=True)
+            continue
+
+        # Avoid repeated authorization failures
+        if state.get('retry_after', '') > now.isoformat(timespec='seconds'):
+            print('Metadata cooldown:', m, state['retry_after'], flush=True)
+            continue
+
         try:
-            rows=request(f'sto/{p}_isu_base_info',day)
-            if len(rows)<500:raise RuntimeError('too few instrument rows')
+            rows = request(f'sto/{p}_isu_base_info', day)
+            items = {}
+
             for r in rows:
-                c=code_of(r)
-                if c:result[m+':'+c]={'kind':str(r.get('KIND_STKCERT_TP_NM','')),'group':str(r.get('SECUGRP_NM',''))}
-        except Exception as e: print('Optional instrument classification unavailable',m,str(e),flush=True)
+                c = code_of(r)
+                if not c:
+                    continue
+
+                k = m + ':' + c
+                if k in items:
+                    raise RuntimeError('duplicate instrument code')
+
+                items[k] = {
+                    'kind': str(r.get('KIND_STKCERT_TP_NM') or '').strip(),
+                    'group': str(r.get('SECUGRP_NM') or '').strip()
+                }
+
+            if len(items) < 500 or not any(x['kind'] for x in items.values()):
+                raise RuntimeError('insufficient instrument classification')
+
+            cache[m] = {
+                'date': day,
+                'items': items
+            }
+
+            result.update(items)
+
+            print('Metadata verified:', m, day, len(items), flush=True)
+
+        except Exception as e:
+            if isinstance(e, RuntimeError) and str(e).endswith((' HTTP 401', ' HTTP 403')):
+                state['retry_after'] = (
+                    now + dt.timedelta(hours=24)
+                ).isoformat(timespec='seconds')
+
+                print('Metadata authorization failure:', m, str(e), flush=True)
+            else:
+                print('Optional instrument classification unavailable', m, type(e).__name__, flush=True)
+
+    if cache != load(path, {}):
+        dump(path, cache)
+
     return result
 
 def classify(row,meta):
@@ -122,9 +175,21 @@ def collect(backfill,refresh=False):
     available=sorted(p.name[:8] for p in DAYS.glob('*.csv.gz'))
     if not available:raise RuntimeError('No KRX sessions available')
     latest=available[-1]
-    if latest!=latest_saved or load(DATA/'metadata.json',{}).get('date')!=latest:
-        info=metadata(latest)
-        if info:dump(DATA/'metadata.json',{'date':latest,'items':info})
+    previous_meta = load(DATA/'metadata.json', {})
+    info = metadata(latest)
+
+    if previous_meta.get('date') == latest:
+        info = {**previous_meta.get('items', {}), **info}
+
+    if info:
+        new_meta = {'date': latest, 'items': info}
+        if new_meta != previous_meta:
+            dump(DATA/'metadata.json', new_meta)
+            print('Metadata saved:', latest, len(info), flush=True)
+        else:
+            print('Metadata unchanged:', latest, len(info), flush=True)
+    else:
+        print('No current metadata; existing file retained', flush=True)
     # ECOS credit spread: reuse API from existing project, never expose key or URL in logs.
     key=os.environ.get('ECOS_API_KEY','').strip()
     if key:
