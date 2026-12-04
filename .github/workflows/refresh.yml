@@ -6,11 +6,17 @@ on:
         description: '최대 조회 거래일 후보 수 (최초 100~200, API 한도에 맞춰 조정)'
         required: false
         default: '100'
-  schedule:
-    - cron: '37 7 * * 1-5'
-    - cron: '17 9,11,13 * * 1-5'
-    - cron: '17 23 * * *'
-    - cron: '17 0 * * *'
+      refresh_existing:
+        description: '이미 저장된 당일 종가 강제 재조회'
+        required: false
+        type: boolean
+        default: false
+schedule:
+  - cron: '37 7 * * 1-5'
+  - cron: '17 9,11 * * 1-5'
+  - cron: '17 13 * * 1-5'
+  - cron: '17 23 * * *'
+  - cron: '17 0 * * *'
 permissions:
   contents: write
   pages: write
@@ -50,7 +56,18 @@ jobs:
           KRX_API_KEY: ${{ secrets.KRX_API_KEY }}
           ECOS_API_KEY: ${{ secrets.ECOS_API_KEY }}
           BACKFILL: ${{ inputs.backfill || '15' }}
-        run: python scripts/dashboard_v2.py collect --backfill "$BACKFILL" --refresh
+          REFRESH_EXISTING: ${{ (github.event_name == 'workflow_dispatch' && inputs.refresh_existing == true) || (github.event_name == 'schedule' && github.event.schedule == '17 13 * * 1-5') }}
+        run: |
+          echo "Backfill limit: $BACKFILL"
+          echo "Refresh existing data: $REFRESH_EXISTING"
+
+          if [ "$REFRESH_EXISTING" = "true" ]; then
+            echo "Running with same-day refresh enabled"
+            python scripts/dashboard_v2.py collect --backfill "$BACKFILL" --refresh
+          else
+            echo "Skipping already collected stock snapshots"
+            python scripts/dashboard_v2.py collect --backfill "$BACKFILL"
+          fi
       - name: Build screeners and web data
         run: python scripts/dashboard_v2.py build
       - name: Validate dashboard data
