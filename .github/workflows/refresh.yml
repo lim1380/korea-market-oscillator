@@ -6,11 +6,11 @@ on:
         description: '최대 조회 거래일 후보 수 (최초 100~200, API 한도에 맞춰 조정)'
         required: false
         default: '100'
-schedule:
-  - cron: '37 7 * * 1-5'
-  - cron: '17 9,11,13 * * 1-5'
-  - cron: '17 23 * * *'
-  - cron: '17 0 * * *'
+  schedule:
+    - cron: '37 7 * * 1-5'
+    - cron: '17 9,11,13 * * 1-5'
+    - cron: '17 23 * * *'
+    - cron: '17 0 * * *'
 permissions:
   contents: write
   pages: write
