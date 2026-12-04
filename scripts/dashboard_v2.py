@@ -190,17 +190,99 @@ def collect(backfill,refresh=False):
             print('Metadata unchanged:', latest, len(info), flush=True)
     else:
         print('No current metadata; existing file retained', flush=True)
-    # ECOS credit spread: reuse API from existing project, never expose key or URL in logs.
-    key=os.environ.get('ECOS_API_KEY','').strip()
-    if key:
-        try:
-            vals=[]
-            for series in ['010200000','010310000']:
-                url='https://ecos.bok.or.kr/api/StatisticSearch/'+urllib.parse.quote(key,safe='')+'/json/kr/1/1000/817Y002/D/'+dates[-1]+'/'+latest+'/'+series
-                with urllib.request.urlopen(url,timeout=35) as r:obj=json.load(r)
-                rs=obj['StatisticSearch']['row'];vals.append({r['TIME']:num(r['DATA_VALUE']) for r in rs})
-            spread={d:(vals[1][d]-vals[0][d])*100 for d in vals[0].keys()&vals[1].keys() if vals[0][d] is not None and vals[1][d] is not None};dump(DATA/'credit.json',spread)
-        except Exception:print('ECOS credit series unavailable; previous observations retained',flush=True)
+    update_credit(available)
+
+
+def update_credit(available):
+    key = os.environ.get('ECOS_API_KEY', '').strip()
+    if not key:
+        print('ECOS key missing; previous observations retained', flush=True)
+        return
+
+    path = DATA / 'credit.json'
+    state_path = DATA / 'credit_fetch_state.json'
+    old = load(path, {})
+    state = load(state_path, {})
+    today = dt.datetime.now(KST).date()
+    first, latest = available[0], available[-1]
+    today_s = today.isoformat()
+
+    def as_date(s):
+        return dt.datetime.strptime(s, '%Y%m%d').date()
+
+    try:
+        full_due = (today - dt.date.fromisoformat(state.get('last_full', ''))).days >= 7
+    except (ValueError, TypeError):
+        full_due = True
+
+    known = [d for d in old if first <= d <= latest and num(old[d]) is not None]
+    full = full_due or not known or first < state.get('first', first)
+
+    if (not full and latest in known
+            and state.get('checked_on') == today_s
+            and state.get('latest') == latest):
+        print('ECOS cache hit:', latest, len(old), flush=True)
+        return
+
+    start = as_date(first) if full else max(
+        as_date(first), as_date(max(known)) - dt.timedelta(days=13)
+    )
+    end = as_date(latest)
+    print('ECOS mode:', 'full' if full else 'incremental', flush=True)
+    print('ECOS range:', start.strftime('%Y%m%d'), latest, flush=True)
+
+    try:
+        vals = []
+        calls = 0
+        for series in ('010200000', '010310000'):
+            values = {}
+            cursor = start
+            while cursor <= end:
+                stop = min(end, cursor + dt.timedelta(days=899))
+                a, b = cursor.strftime('%Y%m%d'), stop.strftime('%Y%m%d')
+                url = ('https://ecos.bok.or.kr/api/StatisticSearch/'
+                       + urllib.parse.quote(key, safe='')
+                       + f'/json/kr/1/1000/817Y002/D/{a}/{b}/{series}')
+                calls += 1
+                with urllib.request.urlopen(url, timeout=35) as response:
+                    obj = json.load(response)
+                block = obj['StatisticSearch']
+                rows = block['row']
+                if not isinstance(rows, list) or not rows:
+                    raise RuntimeError('empty ECOS response')
+                if int(block.get('list_total_count', len(rows))) != len(rows):
+                    raise RuntimeError('incomplete ECOS response')
+                for r in rows:
+                    d = str(r['TIME'])
+                    if not a <= d <= b or d in values:
+                        raise RuntimeError('invalid ECOS date')
+                    values[d] = num(r['DATA_VALUE'])
+                cursor = stop + dt.timedelta(days=1)
+            vals.append(values)
+
+        spread = {d: (vals[1][d] - vals[0][d]) * 100
+                  for d in vals[0].keys() & vals[1].keys()
+                  if vals[0][d] is not None and vals[1][d] is not None}
+        if not spread:
+            raise RuntimeError('no matched ECOS observations')
+
+        merged = {**old, **spread}
+        if merged != old:
+            dump(path, dict(sorted(merged.items())))
+        new_state = {**state, 'first': first, 'latest': latest,
+                     'checked_on': today_s}
+        if full:
+            new_state['last_full'] = today_s
+        if new_state != state:
+            dump(state_path, new_state)
+        print('ECOS API requests:', calls, flush=True)
+        print('ECOS observations:', len(old), '->', len(merged), flush=True)
+        print('ECOS latest:', max(merged), flush=True)
+        if latest not in merged:
+            print('ECOS latest observation pending:', latest, flush=True)
+    except Exception as e:
+        print('ECOS update failed; previous observations retained:',
+              type(e).__name__, flush=True)
 
 def vcp(high,low,close,vol,prev_close=None):
     # Confirm pivots only after 3 subsequent sessions; require alternating high->low, no look-ahead past as-of date.
