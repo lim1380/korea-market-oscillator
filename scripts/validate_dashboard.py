@@ -1,0 +1,210 @@
+import json
+import math
+import csv
+import gzip
+import os
+from pathlib import Path
+from datetime import datetime, timedelta, timezone
+from collections import Counter
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / "data/v2"
+WEB = ROOT / "web/data"
+
+errors = []
+warnings = []
+
+def valid_number(x):
+    return (
+        isinstance(x, (int, float))
+        and not isinstance(x, bool)
+        and math.isfinite(x)
+    )
+
+def check(condition, message):
+    if not condition:
+        errors.append(message)
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+def is_session(day, holidays):
+    return (
+        day.weekday() < 5
+        and day.strftime("%Y%m%d") not in holidays
+    )
+
+def main():
+    d = read_json(WEB / "dashboard.json")
+    holidays = set(read_json(DATA / "holidays.json"))
+    now = datetime.now(timezone(timedelta(hours=9)))
+
+    latest = datetime.strptime(
+        d["date"], "%Y%m%d"
+    ).date()
+
+    # 09:00 KST 이후에는 직전 거래일 종가 필수
+    anchor = now.date()
+    if now.hour < 9:
+        anchor -= timedelta(days=1)
+
+    expected = anchor - timedelta(days=1)
+
+    while not is_session(expected, holidays):
+        expected -= timedelta(days=1)
+
+    check(
+        expected <= latest <= now.date(),
+        f"Unexpected market date: {latest}; "
+        f"minimum required: {expected}"
+    )
+
+    if (
+        latest < now.date()
+        and is_session(now.date(), holidays)
+    ):
+        warnings.append("Today close pending")
+
+    history = d["history"]
+    stocks = d["stocks"]
+    components = d["components"]
+    dates = [x["date"] for x in history]
+
+    # 거래일 연속성 및 중복 검사
+    check(len(dates) == len(set(dates)),
+          "Duplicate trading dates")
+    check(dates == sorted(dates),
+          "Trading dates out of order")
+    check(bool(dates) and dates[-1] == d["date"],
+          "History date mismatch")
+    check(d["sessions"] == len(history),
+          "Session count mismatch")
+
+    if dates:
+        cursor = datetime.strptime(
+            dates[0], "%Y%m%d"
+        ).date()
+        missing = []
+        known = set(dates)
+
+        while cursor <= latest:
+            key = cursor.strftime("%Y%m%d")
+            if is_session(cursor, holidays) and key not in known:
+                missing.append(key)
+            cursor += timedelta(days=1)
+
+        check(not missing,
+              f"Missing sessions: {missing}")
+
+    # 전체 종목 검증
+    counts = Counter(s["market"] for s in stocks)
+
+    check(d["total"] == len(stocks),
+          "Stock count mismatch")
+    check(len(stocks) == len({s["key"] for s in stocks}),
+          "Duplicate stock codes")
+
+    # 직전 거래일 대비 시장별 종목 수 검사
+    if len(dates) >= 2:
+        previous = DATA / "days" / (dates[-2] + ".csv.gz")
+
+        if previous.exists():
+            with gzip.open(
+                previous, "rt", encoding="utf-8"
+            ) as f:
+                old = Counter(
+                    r["market"] for r in csv.DictReader(f)
+                )
+
+            for market in ("KOSPI", "KOSDAQ"):
+                check(
+                    counts[market] >= old[market] * 0.95,
+                    f"{market}: coverage dropped over 5%"
+                )
+        else:
+            errors.append("Previous snapshot missing")
+
+    # 공포·탐욕지수 검증
+    check(d["sessions"] >= 504,
+          "Insufficient trading history")
+    check(len(components) == 8,
+          "Expected 8 fear and greed components")
+
+    for c in components:
+        score = c["score"]
+        check(
+            valid_number(score) and 0 <= score <= 100,
+            f"Invalid score: {c['name']}"
+        )
+        check(c["observations"] >= 252,
+              f"Insufficient observations: {c['name']}")
+
+    for field in ("fear", "fear_1w", "fear_1m"):
+        value = d.get(field)
+        check(
+            valid_number(value) and 0 <= value <= 100,
+            f"Invalid index: {field}"
+        )
+
+    if d["sessions"] >= 755:
+        value = d.get("fear_1y_avg")
+        check(
+            valid_number(value) and 0 <= value <= 100,
+            "Invalid one-year average"
+        )
+
+    # RS 상대강도 검증
+    ranked = sum(valid_number(s.get("rs")) for s in stocks)
+
+    check(ranked == d["ranked"],
+          "RS count mismatch")
+    check(ranked > 0, "No RS data")
+
+    for s in stocks:
+        rs = s.get("rs")
+        if rs is not None:
+            check(
+                valid_number(rs) and 1 <= rs <= 99,
+                f"Invalid RS: {s['key']}"
+            )
+
+    # 선택적 데이터 소스 경고
+    if d.get("verified_classification", 0) == 0:
+        warnings.append(
+            "KRX instrument classification unverified"
+        )
+
+    # GitHub Actions 검증 결과
+    lines = [
+        "## Dashboard validation",
+        f"- Market date: {d['date']}",
+        f"- Sessions: {d['sessions']}",
+        f"- Stocks: {d['total']}",
+        f"- RS ranked: {ranked}",
+        f"- Fear and Greed: {d.get('fear')}",
+        f"- One-year average: {d.get('fear_1y_avg')}",
+    ]
+
+    for message in warnings:
+        print(f"::warning::{message}")
+        lines.append(f"- WARNING: {message}")
+
+    for message in errors:
+        print(f"::error::{message}")
+        lines.append(f"- ERROR: {message}")
+
+    status = "FAIL" if errors else "PASS"
+    lines.append(f"- Result: {status}")
+
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+
+    print("\n".join(lines))
+
+    if errors:
+        raise SystemExit(1)
+
+if __name__ == "__main__":
+    main()
