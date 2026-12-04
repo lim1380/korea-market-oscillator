@@ -27,6 +27,9 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
       - name: Check data publication permission
         env:
           PUBLICATION_APPROVED: ${{ vars.KRX_PUBLIC_DATA_APPROVED }}
@@ -56,10 +59,31 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          echo "Checking remote main version..."
+          git fetch --depth=1 origin main
+
+          LOCAL_HEAD=$(git rev-parse HEAD)
+          REMOTE_HEAD=$(git rev-parse FETCH_HEAD)
+
+          echo "Local HEAD: $LOCAL_HEAD"
+          echo "Remote HEAD: $REMOTE_HEAD"
+
+          if [ "$LOCAL_HEAD" != "$REMOTE_HEAD" ]; then
+            echo "::error::Remote main changed during execution. Start a fresh workflow run."
+            exit 1
+          fi
+
+          echo "GitHub version check: PASS"
+
           git add data/v2
+
           if ! git diff --cached --quiet; then
             git commit -m 'Update V2 verified market data'
-            git push
+            git push origin HEAD:refs/heads/main
+            echo "Historical data saved successfully"
+          else
+            echo "No historical data changes"
           fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
