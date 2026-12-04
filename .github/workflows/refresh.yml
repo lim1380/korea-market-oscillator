@@ -50,6 +50,8 @@ jobs:
         run: python scripts/dashboard_v2.py collect --backfill "$BACKFILL" --refresh
       - name: Build screeners and web data
         run: python scripts/dashboard_v2.py build
+      - name: Validate dashboard data
+        run: python scripts/validate_dashboard.py
       - name: Persist historical snapshots
         run: |
           git config user.name 'github-actions[bot]'
