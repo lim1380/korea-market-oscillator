@@ -67,3 +67,76 @@ jobs:
           path: web
       - uses: actions/deploy-pages@v4
         id: deployment
+  notify-telegram:
+    needs: refresh-and-deploy
+    if: ${{ always() && needs['refresh-and-deploy'].result == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Send Telegram failure alert
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          import urllib.request
+          import urllib.error
+          from datetime import datetime, timezone, timedelta
+
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+
+          if not token or not chat_id:
+              raise SystemExit("Telegram secrets missing")
+
+          now = datetime.now(timezone(timedelta(hours=9)))
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          run_id = os.environ.get("GITHUB_RUN_ID", "")
+          run_number = os.environ.get("GITHUB_RUN_NUMBER", "")
+          event = os.environ.get("GITHUB_EVENT_NAME", "")
+
+          run_url = f"https://github.com/{repo}/actions/runs/{run_id}"
+
+          message = (
+              "🚨 오실레이터 자동 업데이트 실패\n\n"
+              "한국 주식시장 대시보드\n"
+              f"발생 시각: {now:%Y-%m-%d %H:%M:%S} KST\n"
+              f"실행 번호: #{run_number}\n"
+              f"실행 유형: {event}\n"
+              "상태: 데이터 갱신 작업 실패\n\n"
+              "최근 정상 배포 데이터와 오류 로그를 확인하세요.\n"
+              "자동 수집 및 데이터 검증 상태 확인 필요\n\n"
+              f"▶ 실행 로그 확인\n{run_url}"
+          )
+
+          payload = json.dumps({
+              "chat_id": chat_id,
+              "text": message
+          }).encode("utf-8")
+
+          request = urllib.request.Request(
+              f"https://api.telegram.org/bot{token}/sendMessage",
+              data=payload,
+              headers={"Content-Type": "application/json"}
+          )
+
+          try:
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  result = json.load(response)
+          except urllib.error.HTTPError as e:
+              raise SystemExit(f"Telegram HTTP error: {e.code}")
+          except Exception:
+              raise SystemExit("Telegram connection failed")
+
+          if not result.get("ok"):
+              raise SystemExit("Telegram alert failed")
+
+          print("Telegram failure alert sent successfully!")
+          print("Result: PASS")
+          PY
