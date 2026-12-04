@@ -53,6 +53,7 @@ jobs:
       - name: Run offline unit tests
         run: python scripts/test_dashboard_v2.py
       - name: Collect and verify KRX snapshots and ECOS data
+        id: collect
         env:
           KRX_API_KEY: ${{ secrets.KRX_API_KEY }}
           ECOS_API_KEY: ${{ secrets.ECOS_API_KEY }}
@@ -145,7 +146,75 @@ jobs:
           else
             echo "No historical data changes"
           fi
+      - name: Preserve pending dates after failure
+        if: ${{ failure() && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure') }}
+        shell: bash
+        run: |
+          FILE="data/v2/pending_dates.json"
 
+          if [ ! -f "$FILE" ]; then
+            echo "No pending date file to preserve"
+            exit 0
+          fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          git fetch --depth=1 origin main
+
+          LOCAL_HEAD=$(git rev-parse HEAD)
+          REMOTE_HEAD=$(git rev-parse FETCH_HEAD)
+
+          if [ "$LOCAL_HEAD" != "$REMOTE_HEAD" ]; then
+            echo "::error::Remote main changed. Pending date save aborted."
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+
+          path = Path("data/v2/pending_dates.json")
+          current = json.loads(path.read_text(encoding="utf-8"))
+
+          previous = {}
+          result = subprocess.run(
+              ["git", "show", "HEAD:data/v2/pending_dates.json"],
+              capture_output=True,
+              text=True
+          )
+
+          if result.returncode == 0:
+              previous = json.loads(result.stdout)
+
+          if not isinstance(previous, dict) or not isinstance(current, dict):
+              raise RuntimeError("Invalid pending date state")
+
+          merged = {**previous, **current}
+
+          path.write_text(
+              json.dumps(
+                  merged,
+                  ensure_ascii=False,
+                  separators=(",", ":"),
+                  sort_keys=True
+              ),
+              encoding="utf-8"
+          )
+
+          print("Pending records preserved:", len(merged))
+          PY
+
+          git add -- "$FILE"
+
+          if ! git diff --cached --quiet -- "$FILE"; then
+            git commit --only -m 'Preserve pending dates after failure' -- "$FILE"
+            git push origin HEAD:refs/heads/main
+            echo "Pending date failure history saved successfully"
+          else
+            echo "No pending date changes"
+          fi
       - name: Prepare validated dashboard state
         shell: bash
         env:
