@@ -253,6 +253,71 @@ jobs:
           path: ${{ runner.temp }}/dashboard-state/
           retention-days: 7
           if-no-files-found: error
+  notify-close-delay:
+    needs: refresh-and-deploy
+    if: ${{ !cancelled() && (needs['refresh-and-deploy'].result == 'success' || needs['refresh-and-deploy'].result == 'failure') && vars.KRX_PUBLIC_DATA_APPROVED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Check remote main before notification
+        run: |
+          git fetch --depth=1 origin main
+
+          LOCAL_HEAD=$(git rev-parse HEAD)
+          REMOTE_HEAD=$(git rev-parse FETCH_HEAD)
+
+          if [ "$LOCAL_HEAD" != "$REMOTE_HEAD" ]; then
+            echo "::error::Remote main changed. Notification postponed."
+            exit 1
+          fi
+
+      - name: Check close delay and send Telegram warning
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 scripts/notify_close_delay.py
+
+      - name: Persist close delay alert state
+        shell: bash
+        run: |
+          FILE="data/v2/close_alert_state.json"
+
+          if [ ! -f "$FILE" ]; then
+            echo "No close delay alert state to save"
+            exit 0
+          fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          git fetch --depth=1 origin main
+
+          LOCAL_HEAD=$(git rev-parse HEAD)
+          REMOTE_HEAD=$(git rev-parse FETCH_HEAD)
+
+          if [ "$LOCAL_HEAD" != "$REMOTE_HEAD" ]; then
+            echo "::error::Remote main changed. Alert state save aborted."
+            exit 1
+          fi
+
+          git add -- "$FILE"
+
+          if ! git diff --cached --quiet -- "$FILE"; then
+            git commit --only -m 'Save close delay alert state' -- "$FILE"
+            git push origin HEAD:refs/heads/main
+            echo "Close delay alert state saved successfully"
+          else
+            echo "No close delay alert state changes"
+          fi          
   notify-telegram:
     needs: refresh-and-deploy
     if: ${{ always() && needs['refresh-and-deploy'].result == 'failure' }}
