@@ -21,6 +21,7 @@ permissions:
   contents: write
   pages: write
   id-token: write
+  actions: read
 concurrency:
   group: pages
   cancel-in-progress: false
@@ -68,10 +69,52 @@ jobs:
             echo "Skipping already collected stock snapshots"
             python scripts/dashboard_v2.py collect --backfill "$BACKFILL"
           fi
+      - name: Check dashboard build fingerprint
+        id: build_gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current=$(python scripts/build_fingerprint.py)
+          echo "Current fingerprint: $current"
+
+          cache_dir="$RUNNER_TEMP/previous-dashboard-state"
+          mkdir -p "$cache_dir"
+          skip_build=false
+
+          if [[ "$GITHUB_RUN_ATTEMPT" == "1" && "$GITHUB_REF" == "refs/heads/main" ]] &&
+             previous=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/refresh.yml/runs" -f branch=main -f status=completed -F per_page=20 | jq -r --argjson n "$((GITHUB_RUN_NUMBER - 1))" '.workflow_runs[] | select(.run_number == $n and .conclusion == "success") | [.id, .run_attempt] | @tsv') &&
+             [[ -n "$previous" ]]; then
+
+            read -r previous_id previous_attempt <<< "$previous"
+            echo "Previous successful run: $previous_id"
+
+            if gh run download "$previous_id" --repo "$GITHUB_REPOSITORY" --name "dashboard-state-$previous_attempt" --dir "$cache_dir" &&
+               [[ -s "$cache_dir/fingerprint.txt" && -s "$cache_dir/dashboard.json" && -s "$cache_dir/dashboard.sha256" ]] &&
+               [[ "$(cat "$cache_dir/fingerprint.txt")" == "$current" ]] &&
+               (cd "$cache_dir" && sha256sum --check dashboard.sha256); then
+
+              mkdir -p web/data
+              cp "$cache_dir/dashboard.json" web/data/dashboard.json
+              skip_build=true
+            fi
+          fi
+
+          if [[ "$skip_build" == "true" ]]; then
+            echo "Build fingerprint match: SKIP BUILD"
+          else
+            echo "Full dashboard build required"
+          fi
+
+          echo "skip_build=$skip_build" >> "$GITHUB_OUTPUT"
+
       - name: Build screeners and web data
+        if: steps.build_gate.outputs.skip_build != 'true'
         run: python scripts/dashboard_v2.py build
+
       - name: Validate dashboard data
         run: python scripts/validate_dashboard.py
+
       - name: Persist historical snapshots
         run: |
           git config user.name 'github-actions[bot]'
@@ -102,12 +145,45 @@ jobs:
           else
             echo "No historical data changes"
           fi
+
+      - name: Prepare validated dashboard state
+        shell: bash
+        env:
+          SKIP_BUILD: ${{ steps.build_gate.outputs.skip_build }}
+        run: |
+          state_dir="$RUNNER_TEMP/dashboard-state"
+          mkdir -p "$state_dir"
+
+          if [[ "$SKIP_BUILD" == "true" ]]; then
+            cp "$RUNNER_TEMP/previous-dashboard-state/fingerprint.txt" "$state_dir/fingerprint.txt"
+          else
+            python scripts/build_fingerprint.py > "$state_dir/fingerprint.txt"
+          fi
+
+          cp web/data/dashboard.json "$state_dir/dashboard.json"
+          (cd "$state_dir" && sha256sum dashboard.json > dashboard.sha256)
+
+          echo "Validated dashboard state prepared"
+
       - uses: actions/configure-pages@v5
+        if: steps.build_gate.outputs.skip_build != 'true'
+
       - uses: actions/upload-pages-artifact@v3
+        if: steps.build_gate.outputs.skip_build != 'true'
         with:
           path: web
+
       - uses: actions/deploy-pages@v4
+        if: steps.build_gate.outputs.skip_build != 'true'
         id: deployment
+
+      - name: Save validated dashboard state
+        uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-state-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dashboard-state/
+          retention-days: 7
+          if-no-files-found: error
   notify-telegram:
     needs: refresh-and-deploy
     if: ${{ always() && needs['refresh-and-deploy'].result == 'failure' }}
