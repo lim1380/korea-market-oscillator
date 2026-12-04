@@ -145,23 +145,100 @@ def collect(backfill,refresh=False):
     DATA.mkdir(parents=True,exist_ok=True); DAYS.mkdir(exist_ok=True)
     today=dt.datetime.now(KST).date(); today_s=today.strftime('%Y%m%d'); aux=load(DATA/'aux.json',{}); holidays=set(load(DATA/'holidays.json',[]));disabled=set(); attempts=0
     dates=[today-dt.timedelta(days=i) for i in range(1200)]; dates=[d.strftime('%Y%m%d') for d in dates if d.weekday()<5]
-    latest_saved=max((p.name[:8] for p in DAYS.glob('*.csv.gz')),default='')
-    # Refresh the latest day twice (18:00 / 20:00 KST); never mark today as a holiday on an empty result.
+    # Track unresolved KRX trading dates
+    pending_path = DATA / 'pending_dates.json'
+    pending = load(pending_path, {})
+
+    # Remove dates already resolved or listed as holidays
+    for d in list(pending):
+        if d in holidays or (DAYS / (d + '.csv.gz')).exists():
+            pending.pop(d, None)
+
+    if pending != load(pending_path, {}):
+        dump(pending_path, pending)
+
+    def record_pending(day, status, reason):
+        now_s = dt.datetime.now(KST).isoformat(timespec='seconds')
+        entry = pending.get(day, {})
+
+        pending[day] = {
+            'first_seen': entry.get('first_seen', now_s),
+            'last_attempt': now_s,
+            'attempts': int(entry.get('attempts', 0)) + 1,
+            'status': status,
+            'reason': reason
+        }
+
+        dump(pending_path, dict(sorted(pending.items())))
+
+        print(
+            'Pending date:', day,
+            'attempts:', pending[day]['attempts'],
+            'status:', status,
+            flush=True
+        )
+
     for d in dates:
-        exists=(DAYS/(d+'.csv.gz')).exists()
-        if exists and not (refresh and d==today_s):continue
-        if d in holidays:continue
-        if attempts>=backfill:break
-        attempts+=1;rows=stock_rows(d)
-        if rows is None:
-            print('No rows (unconfirmed; will retry on next run):',d,flush=True)
+        exists = (DAYS / (d + '.csv.gz')).exists()
+
+        if exists and not (refresh and d == today_s):
             continue
-        if exists and d==today_s:
-            old=pd.read_csv(DAYS/(d+'.csv.gz'),usecols=['key']);new={r['key'] for r in rows}
-            if len(new)<.95*len(old):raise RuntimeError('Same-day refresh lost more than 5% coverage')
-        snapshot(d,rows);aux[d]={**aux.get(d,{}),**fetch_aux(d,disabled)}
-        dump(DATA/'aux.json',aux);dump(DATA/'holidays.json',sorted(holidays));print('Verified',d,len(rows),flush=True)
-    dump(DATA/'holidays.json',sorted(holidays))
+        if d in holidays:
+            continue
+        if attempts >= backfill:
+            break
+
+        attempts += 1
+
+        try:
+            rows = stock_rows(d)
+        except Exception as e:
+            if not exists:
+                record_pending(d, 'api_error', type(e).__name__)
+            raise
+
+        if rows is None:
+            if not exists:
+                record_pending(d, 'no_rows', 'KRX returned no rows')
+            else:
+                print('Refresh returned no rows; saved snapshot retained:', d, flush=True)
+
+            print(
+                'No rows (unconfirmed; will retry on next run):',
+                d, flush=True
+            )
+            continue
+
+        if exists and d == today_s:
+            old = pd.read_csv(
+                DAYS / (d + '.csv.gz'),
+                usecols=['key']
+            )
+            new = {r['key'] for r in rows}
+
+            if len(new) < .95 * len(old):
+                raise RuntimeError(
+                    'Same-day refresh lost more than 5% coverage'
+                )
+
+        snapshot(d, rows)
+
+        if d in pending:
+            pending.pop(d)
+            dump(pending_path, dict(sorted(pending.items())))
+            print('Pending date recovered:', d, flush=True)
+
+        aux[d] = {**aux.get(d, {}), **fetch_aux(d, disabled)}
+        dump(DATA / 'aux.json', aux)
+        dump(DATA / 'holidays.json', sorted(holidays))
+        print('Verified', d, len(rows), flush=True)
+
+    dump(DATA / 'holidays.json', sorted(holidays))
+
+    if not pending_path.exists():
+        dump(pending_path, pending)
+
+    print('Pending trading dates:', len(pending), flush=True)
     # Retry previously unavailable auxiliary observations, within the same bounded request budget.
     for d in dates:
         if attempts>=backfill or len(disabled)==3:break
