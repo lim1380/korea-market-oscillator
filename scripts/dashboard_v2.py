@@ -100,8 +100,8 @@ def collect(backfill,refresh=False):
         if attempts>=backfill:break
         attempts+=1;rows=stock_rows(d)
         if rows is None:
-            if d<today_s:holidays.add(d)
-            print('No rows',d,flush=True);continue
+            print('No rows (unconfirmed; will retry on next run):',d,flush=True)
+            continue
         if exists and d==today_s:
             old=pd.read_csv(DAYS/(d+'.csv.gz'),usecols=['key']);new={r['key'] for r in rows}
             if len(new)<.95*len(old):raise RuntimeError('Same-day refresh lost more than 5% coverage')
