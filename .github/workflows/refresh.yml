@@ -11,12 +11,12 @@ on:
         required: false
         type: boolean
         default: false
-schedule:
-  - cron: '37 7 * * 1-5'
-  - cron: '17 9,11 * * 1-5'
-  - cron: '17 13 * * 1-5'
-  - cron: '17 23 * * *'
-  - cron: '17 0 * * *'
+  schedule:
+    - cron: '37 7 * * 1-5'
+    - cron: '17 9,11 * * 1-5'
+    - cron: '17 13 * * 1-5'
+    - cron: '17 23 * * *'
+    - cron: '17 0 * * *'
 permissions:
   contents: write
   pages: write
