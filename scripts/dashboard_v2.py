@@ -54,20 +54,161 @@ def stock_rows(day):
 def snapshot(day,rows):
     DAYS.mkdir(parents=True,exist_ok=True); path=DAYS/(day+'.csv.gz');tmp=path.with_suffix('.tmp')
     pd.DataFrame(rows).to_csv(tmp,index=False,compression={'method':'gzip','mtime':0},encoding='utf8');tmp.replace(path)
-def fetch_aux(day,disabled):
-    out={}
-    for field,endpoint,name in [('kospi','idx/kospi_dd_trd','코스피'),('vkospi','idx/drvprod_dd_trd','코스피200변동성지수'),('bond','etp/etf_bydd_trd','KODEX국고채3년')]:
-        if field in disabled:continue
+AUX_SOURCES = {
+    'kospi': ('idx/kospi_dd_trd', '코스피'),
+    'vkospi': ('idx/drvprod_dd_trd', '코스피200변동성지수'),
+    'bond': ('etp/etf_bydd_trd', 'KODEX국고채3년')
+}
+
+
+def aux_valid(value):
+    return (isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0)
+
+
+def fetch_aux(day, disabled, failures, attempted, fields=None):
+    out = {}
+    fields = set(AUX_SOURCES) if fields is None else set(fields)
+
+    for field, (endpoint, name) in AUX_SOURCES.items():
+        if (field not in fields or field in disabled
+                or (day, field) in attempted):
+            continue
+
+        attempted.add((day, field))
+
         try:
-            rs=request(endpoint,day); matches=[r for r in rs if ''.join(str(r.get('IDX_NM') or r.get('ISU_NM') or '').split()).upper()==name.upper()]
-            if field=='bond':matches=[r for r in matches if '114260' in str(r.get('ISU_CD') or r.get('ISU_SRT_CD'))]
-            if len(matches)!=1:raise RuntimeError('instrument not uniquely found')
-            x=num(matches[0].get('CLSPRC_IDX') or matches[0].get('TDD_CLSPRC'))
-            if not x or x<=0:raise RuntimeError('invalid index price')
-            out[field]=x
+            rows = request(endpoint, day)
+
         except Exception as e:
-            print('Optional source unavailable',field,str(e),flush=True);disabled.add(field)
+            failures[field] = failures.get(field, 0) + 1
+
+            blocked = str(e).endswith(
+                (' HTTP 401', ' HTTP 403', ' HTTP 429')
+            )
+
+            if blocked or failures[field] >= 3:
+                disabled.add(field)
+                print('Aux source paused:', field, flush=True)
+
+            print(
+                'Aux request failed:', day, field,
+                type(e).__name__, flush=True
+            )
+            continue
+
+        failures[field] = 0
+
+        try:
+            matches = [
+                r for r in rows
+                if ''.join(str(
+                    r.get('IDX_NM') or r.get('ISU_NM') or ''
+                ).split()).upper() == name.upper()
+            ]
+
+            if field == 'bond':
+                matches = [
+                    r for r in matches
+                    if '114260' in str(
+                        r.get('ISU_CD') or r.get('ISU_SRT_CD')
+                    )
+                ]
+
+            if len(matches) != 1:
+                raise ValueError('missing or ambiguous instrument')
+
+            value = num(
+                matches[0].get('CLSPRC_IDX')
+                or matches[0].get('TDD_CLSPRC')
+            )
+
+            if not aux_valid(value):
+                raise ValueError('invalid index price')
+
+            out[field] = value
+
+        except (ValueError, TypeError, AttributeError):
+            print(
+                'Aux observation unavailable:',
+                day, field, flush=True
+            )
+
     return out
+
+
+def recover_aux(aux, disabled, failures, attempted, budget=10):
+    path = DATA / 'aux_retry_state.json'
+    previous = load(path, {})
+    now_s = dt.datetime.now(KST).isoformat(timespec='seconds')
+
+    available = sorted(
+        p.name[:8] for p in DAYS.glob('*.csv.gz')
+    )
+
+    latest = available[-1] if available else ''
+
+    missing = [
+        (d, f) for d in available for f in AUX_SOURCES
+        if not aux_valid(aux.get(d, {}).get(f))
+    ]
+
+    def pair_key(pair):
+        return ':'.join(pair)
+
+    state = {
+        pair_key(p): previous[pair_key(p)]
+        for p in missing
+        if pair_key(p) in previous
+    }
+
+    for p in missing:
+        if p in attempted:
+            state[pair_key(p)] = now_s
+
+    missing.sort(key=lambda p: (
+        p[0] != latest,
+        state.get(pair_key(p), ''),
+        p[0],
+        p[1]
+    ))
+
+    calls = recovered = 0
+
+    for day, field in missing:
+        if calls >= budget:
+            break
+
+        if field in disabled or (day, field) in attempted:
+            continue
+
+        got = fetch_aux(
+            day, disabled, failures, attempted, {field}
+        )
+
+        calls += 1
+        k = pair_key((day, field))
+
+        if field in got:
+            aux.setdefault(day, {})[field] = got[field]
+            dump(DATA / 'aux.json', aux)
+            state.pop(k, None)
+            recovered += 1
+
+            print('Aux recovered:', day, field, flush=True)
+
+        else:
+            state[k] = now_s
+
+    if state != previous or not path.exists():
+        dump(path, state)
+
+    print('Aux missing before:', len(missing), flush=True)
+    print('Aux recovery requests:', calls, '/', budget, flush=True)
+    print('Aux recovered fields:', recovered, flush=True)
+    print('Aux missing after:', len(missing) - recovered, flush=True)
+    print('Aux paused sources:', sorted(disabled), flush=True)
 
 def metadata(day):
     path = DATA / 'metadata_cache.json'
@@ -145,6 +286,9 @@ def collect(backfill,refresh=False):
     DATA.mkdir(parents=True,exist_ok=True); DAYS.mkdir(exist_ok=True)
     today=dt.datetime.now(KST).date(); today_s=today.strftime('%Y%m%d'); aux=load(DATA/'aux.json',{}); holidays=set(load(DATA/'holidays.json',[]));disabled=set(); attempts=0
     dates=[today-dt.timedelta(days=i) for i in range(1200)]; dates=[d.strftime('%Y%m%d') for d in dates if d.weekday()<5]
+    aux_failures = {}
+    aux_attempted = set()
+
     # Track unresolved KRX trading dates
     pending_path = DATA / 'pending_dates.json'
     pending = load(pending_path, {})
@@ -274,7 +418,19 @@ def collect(backfill,refresh=False):
             dump(pending_path, dict(sorted(pending.items())))
             print('Pending date recovered:', d, flush=True)
 
-        aux[d] = {**aux.get(d, {}), **fetch_aux(d, disabled)}
+        fields = {
+            f for f in AUX_SOURCES
+            if not aux_valid(aux.get(d, {}).get(f))
+        }
+
+        if refresh and d == today_s:
+            fields = set(AUX_SOURCES)
+
+        got = fetch_aux(
+            d, disabled, aux_failures, aux_attempted, fields
+        )
+
+        aux[d] = {**aux.get(d, {}), **got}
         dump(DATA / 'aux.json', aux)
         dump(DATA / 'holidays.json', sorted(holidays))
         print('Verified', d, len(rows), flush=True)
@@ -285,16 +441,14 @@ def collect(backfill,refresh=False):
         dump(pending_path, pending)
 
     print('Pending trading dates:', len(pending), flush=True)
-    # Retry previously unavailable auxiliary observations, within the same bounded request budget.
-    for d in dates:
-        if attempts>=backfill or len(disabled)==3:break
-        if not (DAYS/(d+'.csv.gz')).exists():continue
-        missing={'kospi','vkospi','bond'}-set(aux.get(d,{}))-disabled
-        if not missing:continue
-        attempts+=1
-        got=fetch_aux(d,disabled|({'kospi','vkospi','bond'}-missing))
-        aux[d]={**aux.get(d,{}),**got};dump(DATA/'aux.json',aux)
-        disabled.update(missing-set(got))
+    # Recover missing auxiliary data with a separate budget
+    recover_aux(
+        aux,
+        disabled,
+        aux_failures,
+        aux_attempted,
+        budget=10
+    )
     available=sorted(p.name[:8] for p in DAYS.glob('*.csv.gz'))
     if not available:raise RuntimeError('No KRX sessions available')
     latest=available[-1]
