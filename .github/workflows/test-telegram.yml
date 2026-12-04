@@ -1,0 +1,68 @@
+name: Telegram Alert Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-telegram:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Send Telegram test message
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          import urllib.request
+          import urllib.error
+          from datetime import datetime, timezone, timedelta
+
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+
+          if not token or not chat_id:
+              raise SystemExit("Telegram secrets missing")
+
+          now = datetime.now(timezone(timedelta(hours=9)))
+
+          message = (
+              "✅ 오실레이터 텔레그램 연동 성공\n\n"
+              "한국 주식시장 대시보드\n"
+              "GitHub Actions 연결 정상\n"
+              f"발송 시각: {now:%Y-%m-%d %H:%M:%S} KST\n\n"
+              "STEP 4-2-4 테스트 메시지\n"
+              "https://lim1380.github.io/korea-market-oscillator/"
+          )
+
+          payload = json.dumps({
+              "chat_id": chat_id,
+              "text": message
+          }).encode("utf-8")
+
+          request = urllib.request.Request(
+              f"https://api.telegram.org/bot{token}/sendMessage",
+              data=payload,
+              headers={"Content-Type": "application/json"}
+          )
+
+          try:
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  result = json.load(response)
+          except urllib.error.HTTPError as e:
+              raise SystemExit(f"Telegram HTTP error: {e.code}")
+          except Exception:
+              raise SystemExit("Telegram connection failed")
+
+          if not result.get("ok"):
+              raise SystemExit("Telegram message failed")
+
+          print("Telegram message sent successfully!")
+          print("Result: PASS")
+          PY
