@@ -4,6 +4,7 @@ import argparse, datetime as dt, gzip, io, json, math, os, re, time, urllib.pars
 from pathlib import Path
 import numpy as np
 import pandas as pd
+from market_sentiment import build_market_sentiment
 ROOT=Path(__file__).resolve().parents[1]; DATA=ROOT/'data/v2'; DAYS=DATA/'days'; WEB=ROOT/'web/data'
 BASE='https://data-dbg.krx.co.kr/svc/apis/'; KST=dt.timezone(dt.timedelta(hours=9))
 MARKETS={'KOSPI':'stk','KOSDAQ':'ksq'}; COLS={'close':'TDD_CLSPRC','open':'TDD_OPNPRC','high':'TDD_HGPRC','low':'TDD_LWPRC','volume':'ACC_TRDVOL','value':'ACC_TRDVAL','cap':'MKTCAP','shares':'LIST_SHRS','change':'CMPPREVDD_PRC','pct':'FLUC_RT'}
@@ -235,6 +236,10 @@ def build():
     up=vv.where(ar>0).sum(axis=1);down=vv.where(ar<0).sum(axis=1);ad=((ar>0).sum(axis=1)-(ar<0).sum(axis=1))/ar.notna().sum(axis=1).replace(0,np.nan)*100
     raw=pd.DataFrame({'시장 모멘텀':(idx/idx.rolling(125).mean()-1)*100,'시장 변동성(VKOSPI)':-vk,'52주 고가·저가 강도':hl,'시장 확산도(20·60일)':(b[0]+b[1])/2,'상승 거래대금 비율':up/(up+down).replace(0,np.nan)*100,'주식·채권 상대수익률':(idx/idx.shift(20)-bond/bond.shift(20))*100,'신용 위험(스프레드·최대 3일 이월)':-credit,'20일 상승·하락 확산(대체)':ad.rolling(20).mean()})
     scores=raw.apply(percentile);fear=scores.mean(axis=1).where(scores.notna().sum(axis=1)==8);components=[{'name':c,'score':nullable(scores[c].iloc[-1],1),'raw':nullable(raw[c].iloc[-1]),'observations':int(raw[c].iloc[-252:].notna().sum())} for c in raw]
+    market_sentiment = build_market_sentiment(
+      ac, ar.mask(unknown[histcols]), vv,
+      percentile, nullable
+    )
     old=load(DATA/'last_candidates.json',{});prev_list=set(old.get('prior',[])) if old.get('date')==last else set(old.get('current',[]));curr={s['key'] for s in stocks if s['passed']};has_prev=bool(old and (old.get('date')!=last or old.get('prior_date')));dump(DATA/'last_candidates.json',{'date':last,'current':sorted(curr),'prior':sorted(prev_list),'prior_date':old.get('prior_date') if old.get('date')==last else old.get('date')})
     groups=[]
     for sec in sorted(set(s['sector'] for s in stocks)-{'미분류'}):
@@ -242,7 +247,7 @@ def build():
     groups.sort(key=lambda x:x['mean_rs'] or -1,reverse=True)
     hst=[{'date':d,'fear':nullable(fear.loc[d],1),'kospi':nullable(idx.loc[d])} for d in dates]
     now=dt.datetime.now(KST);today=now.strftime('%Y%m%d');age=(now.date()-end).days
-    dump(WEB/'dashboard.json',{'date':last,'updated':now.isoformat(timespec='seconds'),'stale':age>4,'today_pending':today>last and now.weekday()<5,'sessions':n,'total':len(stocks),'markets':{m:sum(s['market']==m for s in stocks) for m in MARKETS},'ranked':sum(s['rs'] is not None for s in stocks),'verified_classification':sum(s['class_source']=='KRX 종목기본정보' for s in stocks),'passed':len(curr),'fear':nullable(fear.iloc[-1],1),'fear_1w':nullable(fear.iloc[-6],1) if n>=6 else None,'fear_1m':nullable(fear.iloc[-22],1) if n>=22 else None,'fear_1y_avg':nullable(fear.iloc[-252:].mean(),1) if fear.iloc[-252:].notna().sum()==252 else None,'components':components,'history':hst,'stocks':stocks,'sectors':groups,'new':sorted(curr-prev_list) if has_prev else [],'removed':sorted(prev_list-curr) if has_prev else [],'comparison_ready':has_prev,'comparison_date':old.get('prior_date') if old.get('date')==last else old.get('date'),'source':'한국거래소 통계정보 / 한국은행 ECOS','method':'RS 자체 가중 수익률 백분위, VCP 자동 후보 탐지, 기준가 기반 추정 수정주가. 외국인 수급 대신 20일 상승·하락 확산도 사용. 종목별 이력 부족/기업행사 미확인 시 제외. 과거 보통주 분류는 현재 정보 기준 일부 추정.'})
+    dump(WEB/'dashboard.json',{'date':last,'updated':now.isoformat(timespec='seconds'),'stale':age>4,'today_pending':today>last and now.weekday()<5,'sessions':n,'total':len(stocks),'markets':{m:sum(s['market']==m for s in stocks) for m in MARKETS},'ranked':sum(s['rs'] is not None for s in stocks),'verified_classification':sum(s['class_source']=='KRX 종목기본정보' for s in stocks),'passed':len(curr),'fear':nullable(fear.iloc[-1],1),'fear_1w':nullable(fear.iloc[-6],1) if n>=6 else None,'fear_1m':nullable(fear.iloc[-22],1) if n>=22 else None,'fear_1y_avg':nullable(fear.iloc[-252:].mean(),1) if fear.iloc[-252:].notna().sum()==252 else None,'components':components,'market_sentiment':market_sentiment,'history':hst,'stocks':stocks,'sectors':groups,'new':sorted(curr-prev_list) if has_prev else [],'removed':sorted(prev_list-curr) if has_prev else [],'comparison_ready':has_prev,'comparison_date':old.get('prior_date') if old.get('date')==last else old.get('date'),'source':'한국거래소 통계정보 / 한국은행 ECOS','method':'RS 자체 가중 수익률 백분위, VCP 자동 후보 탐지, 기준가 기반 추정 수정주가. 외국인 수급 대신 20일 상승·하락 확산도 사용. 종목별 이력 부족/기업행사 미확인 시 제외. 과거 보통주 분류는 현재 정보 기준 일부 추정.'})
     print('Build complete:',last,n,'sessions',len(stocks),'stocks',len(curr),'passed',flush=True)
 
 if __name__=='__main__':
