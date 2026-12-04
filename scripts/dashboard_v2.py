@@ -178,7 +178,53 @@ def collect(backfill,refresh=False):
             flush=True
         )
 
-    for d in dates:
+    # Prioritize completed trading sessions and unresolved dates
+    now = dt.datetime.now(KST)
+    after_close = now.time() >= dt.time(16, 30)
+
+    eligible_dates = [
+        d for d in dates
+        if d not in holidays
+        and (d != today_s or after_close)
+    ]
+
+    candidates = [
+        d for d in eligible_dates
+        if not (DAYS / (d + '.csv.gz')).exists()
+        or (refresh and d == today_s)
+    ]
+
+    latest_due = eligible_dates[0] if eligible_dates else None
+
+    priority = [
+        d for d in candidates
+        if d == latest_due
+    ]
+
+    retry = sorted(
+        (
+            d for d in candidates
+            if d in pending and d != latest_due
+        ),
+        key=lambda d: (
+            pending[d].get('last_attempt', ''),
+            d
+        )
+    )
+
+    selected = set(priority + retry)
+
+    ordered_dates = priority + retry + [
+        d for d in candidates
+        if d not in selected
+    ]
+
+    print('Stock collection cutoff: 16:30 KST', flush=True)
+    print('Latest eligible session:', latest_due, flush=True)
+    print('Pending retry candidates:', len(retry), flush=True)
+    print('Stock collection priority:', ordered_dates[:10], flush=True)
+
+    for d in ordered_dates:
         exists = (DAYS / (d + '.csv.gz')).exists()
 
         if exists and not (refresh and d == today_s):
