@@ -11,6 +11,7 @@ from notify_close_delay import latest_due
 from instrument_audit import audit_classification
 from dashboard_v2 import classify
 from validate_market_sentiment import audit_market_sentiment
+from rs_metrics import audit_rs
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/v2"
@@ -287,6 +288,15 @@ def main():
         "Market sentiment validation:",
         "FAIL" if sentiment_errors else "PASS"
     )
+    # Verify legacy and multi-period RS rankings.
+    rs_errors = audit_rs(d['stocks'])
+
+    errors.extend(rs_errors)
+
+    print(
+        "Multi-period RS validation:",
+        "FAIL" if rs_errors else "PASS"
+    )    
     # GitHub Actions 검증 결과
     lines = [
         "## Dashboard validation",
