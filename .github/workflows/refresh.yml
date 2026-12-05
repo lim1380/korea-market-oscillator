@@ -76,7 +76,11 @@ jobs:
             python scripts/dashboard_v2.py collect --backfill "$BACKFILL"
           fi
       - name: Audit full trading calendar
-        run: python scripts/audit_trading_calendar.py          
+        run: python scripts/audit_trading_calendar.py
+
+      - name: Validate raw stock snapshots
+        run: python scripts/validate_stock_snapshots.py
+
       - name: Check dashboard build fingerprint
         id: build_gate
         shell: bash
