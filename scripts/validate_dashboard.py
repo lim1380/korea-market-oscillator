@@ -15,6 +15,7 @@ from rs_metrics import audit_rs
 from rs_changes import audit_rs_changes
 from rs_line import audit_rs_line
 from listing_history import audit_listing_history
+from vcp_v2 import audit_vcp_v2
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/v2"
@@ -360,6 +361,41 @@ def main():
             "RS1M=", sum(s['rs_1m'] is not None for s in rows),
             "RS3M=", sum(s['rs_3m'] is not None for s in rows),
             "RS6M=", sum(s['rs_6m'] is not None for s in rows)
+        )
+    # Validate VCP V2 contraction and quality data.
+    vcp_errors = audit_vcp_v2(d)
+
+    errors.extend(vcp_errors)
+
+    print(
+        "VCP V2 validation:",
+        "FAIL" if vcp_errors else "PASS"
+    )
+
+    for market in ("KOSPI", "KOSDAQ"):
+        rows = [
+            s for s in d['stocks']
+            if s['market'] == market
+        ]
+
+        print(
+            "VCP V2 audit:", market,
+            "legacy=",
+            sum(
+                s['vcp'] is not None
+                for s in rows
+            ),
+            "patterns=",
+            sum(
+                s.get('vcp_v2') is not None
+                for s in rows
+            ),
+            "quality_pass=",
+            sum(
+                s['vcp_v2']['quality_pass'] is True
+                for s in rows
+                if s.get('vcp_v2') is not None
+            )
         )
     # GitHub Actions 검증 결과
     lines = [
