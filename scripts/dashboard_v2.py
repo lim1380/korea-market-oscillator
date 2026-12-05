@@ -13,6 +13,7 @@ from rs_changes import build_rs_changes
 from rs_line import build_rs_line
 from listing_history import build_listing_history
 from vcp_v2 import detect_vcp_v2
+from vcp_state import classify_vcp_state, print_vcp_states
 ROOT=Path(__file__).resolve().parents[1]; DATA=ROOT/'data/v2'; DAYS=DATA/'days'; WEB=ROOT/'web/data'
 BASE='https://data-dbg.krx.co.kr/svc/apis/'; KST=dt.timezone(dt.timedelta(hours=9))
 MARKETS={'KOSPI':'stk','KOSDAQ':'ksq'}; COLS={'close':'TDD_CLSPRC','open':'TDD_OPNPRC','high':'TDD_HGPRC','low':'TDD_LWPRC','volume':'ACC_TRDVOL','value':'ACC_TRDVAL','cap':'MKTCAP','shares':'LIST_SHRS','change':'CMPPREVDD_PRC','pct':'FLUC_RT'}
@@ -827,7 +828,13 @@ def build():
                 nullable(ma[200][k].iloc[i]),
                 as_number(relative.iloc[i])
             ])
+        stocks[-1]['vcp_state'] = classify_vcp_state(
+            v2, points
+        )
+
         dump(charts/(k.replace(':','_')+'.json'),points)
+    print_vcp_states(stocks)
+
     legacy_vcp = [
         s for s in stocks
         if s['vcp'] is not None
