@@ -18,6 +18,7 @@ function rsFilterMatch(s, min) {
 
 function screenerCols() {
   const base = tab === 'vcp' ? vcpCols
+    : tab === 'vcp2' ? vcp2Cols
     : tab === 'rsline' ? lineCols
     : tab === 'ipo' ? ipoCols
     : normalCols;
