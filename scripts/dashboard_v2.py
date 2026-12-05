@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 from market_sentiment import build_market_sentiment
 from audit_trading_calendar import HISTORY_START
+from data_freshness import build_freshness
 ROOT=Path(__file__).resolve().parents[1]; DATA=ROOT/'data/v2'; DAYS=DATA/'days'; WEB=ROOT/'web/data'
 BASE='https://data-dbg.krx.co.kr/svc/apis/'; KST=dt.timezone(dt.timedelta(hours=9))
 MARKETS={'KOSPI':'stk','KOSDAQ':'ksq'}; COLS={'close':'TDD_CLSPRC','open':'TDD_OPNPRC','high':'TDD_HGPRC','low':'TDD_LWPRC','volume':'ACC_TRDVOL','value':'ACC_TRDVAL','cap':'MKTCAP','shares':'LIST_SHRS','change':'CMPPREVDD_PRC','pct':'FLUC_RT'}
@@ -676,7 +677,43 @@ def build():
     stocks.sort(key=lambda r:(r['rs'] is not None,r['rs'] or 0,r['value'] or 0),reverse=True)
     # Historical universe: all observed KRX stock rows, excludes known current non-common codes; no claim of point-in-time verified classification.
     exclusions=latest.index[~ordinary];histcols=[k for k in allkeys if k not in exclusions];ac=adj[histcols];ar=ret[histcols];vv=value[histcols];
-    aux=pd.DataFrame.from_dict(load(DATA/'aux.json',{}),orient='index').reindex(dates); credit=pd.Series(load(DATA/'credit.json',{}),dtype=float).reindex(dates).ffill(limit=3);idx=aux.get('kospi',pd.Series(np.nan,index=dates));vk=aux.get('vkospi',pd.Series(np.nan,index=dates));bond=aux.get('bond',pd.Series(np.nan,index=dates));
+    aux_raw = load(DATA / 'aux.json', {})
+    credit_raw = load(DATA / 'credit.json', {})
+
+    freshness = build_freshness(
+        dates, aux_raw, credit_raw
+    )
+
+    aux = pd.DataFrame.from_dict(
+        aux_raw, orient='index'
+    ).reindex(dates)
+
+    credit = pd.Series(
+        credit_raw, dtype=float
+    ).reindex(dates).ffill(limit=3)
+
+    idx = aux.get(
+        'kospi', pd.Series(np.nan, index=dates)
+    )
+
+    vk = aux.get(
+        'vkospi', pd.Series(np.nan, index=dates)
+    )
+
+    bond = aux.get(
+        'bond', pd.Series(np.nan, index=dates)
+    )
+
+    for field in ('kospi', 'vkospi', 'bond', 'credit'):
+        info = freshness[field]
+
+        print(
+            'Data freshness:', field,
+            info['status'],
+            'observed:', info['observed_date'],
+            'lag:', info['lag_sessions'],
+            flush=True
+        )
     pmax=ac.shift().rolling(252,min_periods=252).max();pmin=ac.shift().rolling(252,min_periods=252).min();valid=ac.notna()&pmax.notna();hl=((ac>pmax).sum(axis=1)-(ac<pmin).sum(axis=1))/valid.sum(axis=1).replace(0,np.nan)*100
     b=[]
     for w in [20,60]:
@@ -695,7 +732,7 @@ def build():
     groups.sort(key=lambda x:x['mean_rs'] or -1,reverse=True)
     hst=[{'date':d,'fear':nullable(fear.loc[d],1),'kospi':nullable(idx.loc[d])} for d in dates]
     now=dt.datetime.now(KST);today=now.strftime('%Y%m%d');age=(now.date()-end).days
-    dump(WEB/'dashboard.json',{'date':last,'updated':now.isoformat(timespec='seconds'),'stale':age>4,'today_pending':today>last and now.weekday()<5,'sessions':n,'total':len(stocks),'markets':{m:sum(s['market']==m for s in stocks) for m in MARKETS},'ranked':sum(s['rs'] is not None for s in stocks),'verified_classification':sum(s['class_source']=='KRX 종목기본정보' for s in stocks),'passed':len(curr),'fear':nullable(fear.iloc[-1],1),'fear_1w':nullable(fear.iloc[-6],1) if n>=6 else None,'fear_1m':nullable(fear.iloc[-22],1) if n>=22 else None,'fear_1y_avg':nullable(fear.iloc[-252:].mean(),1) if fear.iloc[-252:].notna().sum()==252 else None,'components':components,'market_sentiment':market_sentiment,'history':hst,'stocks':stocks,'sectors':groups,'new':sorted(curr-prev_list) if has_prev else [],'removed':sorted(prev_list-curr) if has_prev else [],'comparison_ready':has_prev,'comparison_date':old.get('prior_date') if old.get('date')==last else old.get('date'),'source':'한국거래소 통계정보 / 한국은행 ECOS','method':'RS 자체 가중 수익률 백분위, VCP 자동 후보 탐지, 기준가 기반 추정 수정주가. 외국인 수급 대신 20일 상승·하락 확산도 사용. 종목별 이력 부족/기업행사 미확인 시 제외. 과거 보통주 분류는 현재 정보 기준 일부 추정.'})
+    dump(WEB/'dashboard.json',{'date':last,'updated':now.isoformat(timespec='seconds'),'stale':age>4,'today_pending':today>last and now.weekday()<5,'sessions':n,'total':len(stocks),'markets':{m:sum(s['market']==m for s in stocks) for m in MARKETS},'ranked':sum(s['rs'] is not None for s in stocks),'verified_classification':sum(s['class_source']=='KRX 종목기본정보' for s in stocks),'passed':len(curr),'fear':nullable(fear.iloc[-1],1),'fear_1w':nullable(fear.iloc[-6],1) if n>=6 else None,'fear_1m':nullable(fear.iloc[-22],1) if n>=22 else None,'fear_1y_avg':nullable(fear.iloc[-252:].mean(),1) if fear.iloc[-252:].notna().sum()==252 else None,'components':components,'data_freshness':freshness,'market_sentiment':market_sentiment,'history':hst,'stocks':stocks,'sectors':groups,'new':sorted(curr-prev_list) if has_prev else [],'removed':sorted(prev_list-curr) if has_prev else [],'comparison_ready':has_prev,'comparison_date':old.get('prior_date') if old.get('date')==last else old.get('date'),'source':'한국거래소 통계정보 / 한국은행 ECOS','method':'RS 자체 가중 수익률 백분위, VCP 자동 후보 탐지, 기준가 기반 추정 수정주가. 외국인 수급 대신 20일 상승·하락 확산도 사용. 종목별 이력 부족/기업행사 미확인 시 제외. 과거 보통주 분류는 현재 정보 기준 일부 추정.'})
     print('Build complete:',last,n,'sessions',len(stocks),'stocks',len(curr),'passed',flush=True)
 
 if __name__=='__main__':
