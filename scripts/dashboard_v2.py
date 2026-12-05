@@ -7,6 +7,7 @@ import pandas as pd
 from market_sentiment import build_market_sentiment
 from audit_trading_calendar import HISTORY_START
 from data_freshness import build_freshness
+from krx_api import KRXError, request_rows
 ROOT=Path(__file__).resolve().parents[1]; DATA=ROOT/'data/v2'; DAYS=DATA/'days'; WEB=ROOT/'web/data'
 BASE='https://data-dbg.krx.co.kr/svc/apis/'; KST=dt.timezone(dt.timedelta(hours=9))
 MARKETS={'KOSPI':'stk','KOSDAQ':'ksq'}; COLS={'close':'TDD_CLSPRC','open':'TDD_OPNPRC','high':'TDD_HGPRC','low':'TDD_LWPRC','volume':'ACC_TRDVOL','value':'ACC_TRDVAL','cap':'MKTCAP','shares':'LIST_SHRS','change':'CMPPREVDD_PRC','pct':'FLUC_RT'}
@@ -18,39 +19,81 @@ def num(v):
     try:
         a=float(str(v).replace(',','').replace('−','-'));return a if math.isfinite(a) else None
     except (ValueError,TypeError):return None
-def request(endpoint,day):
-    key=os.environ.get('KRX_API_KEY','').strip()
-    if not key:raise RuntimeError('KRX_API_KEY secret missing')
-    req=urllib.request.Request(BASE+endpoint+'?'+urllib.parse.urlencode({'basDd':day}),headers={'AUTH_KEY':key,'Accept':'application/json','User-Agent':'MarketDashboardV2/1.0'})
-    for n in range(3):
-        try:
-            with urllib.request.urlopen(req,timeout=35) as r: obj=json.load(r)
-            rows=obj.get('OutBlock_1')
-            if not isinstance(rows,list):raise RuntimeError(endpoint+' unauthorized or schema error')
-            if any(str(x.get('BAS_DD',day))!=day for x in rows):raise RuntimeError(endpoint+' date mismatch')
-            return rows
-        except urllib.error.HTTPError as e:
-            if e.code in (400,401,403,404):raise RuntimeError(endpoint+f' HTTP {e.code}') from None
-            if n==2:raise RuntimeError(endpoint+f' HTTP {e.code}') from None
-        except (urllib.error.URLError,TimeoutError):
-            if n==2:raise RuntimeError(endpoint+' network error') from None
-        time.sleep(2**n)
+def request(endpoint, day):
+    key = os.environ.get('KRX_API_KEY', '').strip()
+
+    return request_rows(
+        BASE, endpoint, day, key
+    )
 def code_of(r):
     c=str(r.get('ISU_SRT_CD') or r.get('ISU_CD') or '').strip().upper();return c if re.fullmatch('[0-9A-Z]{6}',c) else ''
 def stock_rows(day):
-    raw={m:request(f'sto/{prefix}_bydd_trd',day) for m,prefix in MARKETS.items()}
-    if not any(raw.values()):return None
-    if any(len(v)<500 for v in raw.values()):raise RuntimeError(f'Incomplete market pair {day}: '+str({m:len(v) for m,v in raw.items()}))
-    rows=[];seen=set()
-    for market,items in raw.items():
+    raw = {
+        m: request(f'sto/{prefix}_bydd_trd', day)
+        for m, prefix in MARKETS.items()
+    }
+
+    counts = {
+        m: len(items)
+        for m, items in raw.items()
+    }
+
+    print(
+        'KRX market response:', day, counts,
+        flush=True
+    )
+
+    # Both markets empty: unresolved, not a holiday.
+    if not any(raw.values()):
+        return None
+
+    if any(len(v) < 500 for v in raw.values()):
+        raise KRXError(
+            'incomplete_market', 'stock_pair', day
+        )
+
+    rows = []
+    seen = set()
+
+    for market, items in raw.items():
         for r in items:
-            c=code_of(r)
-            if not c:raise RuntimeError(f'Unrecognized stock code in {market} {day}')
-            k=market+':'+c
-            if k in seen:raise RuntimeError('Duplicate '+k)
-            seen.add(k);row={'key':k,'market':market,'code':c,'name':str(r.get('ISU_NM','')),'board':str(r.get('SECT_TP_NM',''))}
-            row.update({k:num(r.get(v)) for k,v in COLS.items()});rows.append(row)
-    if sum((r['close'] or 0)>0 for r in rows)<1000:raise RuntimeError('Invalid close coverage')
+            c = code_of(r)
+
+            if not c:
+                raise KRXError(
+                    'invalid_stock_code', market, day
+                )
+
+            k = market + ':' + c
+
+            if k in seen:
+                raise KRXError(
+                    'duplicate_stock', market, day
+                )
+
+            seen.add(k)
+
+            row = {
+                'key': k,
+                'market': market,
+                'code': c,
+                'name': str(r.get('ISU_NM', '')),
+                'board': str(r.get('SECT_TP_NM', ''))
+            }
+
+            row.update({
+                k: num(r.get(v))
+                for k, v in COLS.items()
+            })
+
+            rows.append(row)
+
+    if sum((r['close'] or 0) > 0 for r in rows) < 1000:
+        raise KRXError(
+            'invalid_close_coverage',
+            'stock_pair', day
+        )
+
     return rows
 
 def snapshot(day,rows):
@@ -86,8 +129,13 @@ def fetch_aux(day, disabled, failures, attempted, fields=None):
         except Exception as e:
             failures[field] = failures.get(field, 0) + 1
 
-            blocked = str(e).endswith(
-                (' HTTP 401', ' HTTP 403', ' HTTP 429')
+            blocked = (
+                isinstance(e, KRXError)
+                and e.code in (
+                    'authorization',
+                    'missing_credentials',
+                    'rate_limited'
+                )
             )
 
             if blocked or failures[field] >= 3:
@@ -96,7 +144,9 @@ def fetch_aux(day, disabled, failures, attempted, fields=None):
 
             print(
                 'Aux request failed:', day, field,
-                type(e).__name__, flush=True
+                str(e) if isinstance(e, KRXError)
+                else type(e).__name__,
+                flush=True
             )
             continue
 
@@ -407,9 +457,24 @@ def collect(backfill,refresh=False):
 
         try:
             rows = stock_rows(d)
+
+        except KRXError as e:
+            if not exists:
+                record_pending(d, e.code, str(e))
+
+            print(
+                'KRX stock collection failed:',
+                str(e), flush=True
+            )
+
+            raise
+
         except Exception as e:
             if not exists:
-                record_pending(d, 'api_error', type(e).__name__)
+                record_pending(
+                    d, 'api_error', type(e).__name__
+                )
+
             raise
 
         if rows is None:
