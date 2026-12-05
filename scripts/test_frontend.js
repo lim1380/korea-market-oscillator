@@ -35,7 +35,7 @@ for(
   scripts++;
 }
 
-assert(scripts>=3,'Expected three dashboard scripts');
+assert(scripts>=4,'Expected four dashboard scripts');
 
 console.log(
   'Frontend syntax: PASS',scripts,'scripts'
@@ -147,4 +147,168 @@ assert.equal(paths[0][1],null);
 
 console.log(
   'RS UI logic: PASS (8 assertions)'
+);
+// VCP V2 frontend regression checks.
+controls.vcp2State={value:''};
+controls.onlyCandidate={checked:false};
+controls.vcp2Detail={hidden:true};
+controls.vcp2Note={textContent:''};
+controls.vcp2Breakdown={textContent:''};
+
+let rectangles=0;
+let markers=0;
+
+ctx.fillRect=()=>{rectangles++};
+ctx.arc=()=>{markers++};
+
+vm.runInContext(
+  fs.readFileSync(
+    path.join(web,'vcp-tools-ui.js'),'utf8'
+  ),
+  sandbox
+);
+
+const vd=Array.from(
+  {length:90},
+  (_,i)=>String(i).padStart(3,'0')
+);
+
+const vp=vd.map(day=>[
+  day,98,99,97,98,100
+]);
+
+const vs={
+  key:'TEST:A',
+  name:'TEST',
+  vcp_v2:{
+    as_of:'089',
+    quality_pass:true,
+    quality_flags:{
+      tight:true,
+      fresh:true,
+      dry:true,
+      leg_volume:true,
+      liquidity:true
+    },
+    legs:[
+      {
+        high_date:'010',
+        low_date:'020',
+        high:120,
+        low:90,
+        depth:25
+      },
+      {
+        high_date:'060',
+        low_date:'070',
+        high:105,
+        low:95,
+        depth:9.52
+      }
+    ]
+  },
+  vcp_state:{
+    as_of:'089',
+    status:'READY',
+    pivot:105,
+    support:95,
+    distance_pct:-6.67,
+    event_type:null,
+    event_date:null,
+    failure_date:null
+  },
+  vcp_score:{
+    total:80,
+    parts:{
+      structure:25,
+      tight:15,
+      volume:15,
+      proximity:10,
+      strength:10,
+      liquidity:5
+    }
+  }
+};
+
+sandbox.vs=vs;
+
+sandbox.vd={
+  date:'089',
+  stocks:[vs],
+  history:vd.map(day=>({date:day}))
+};
+
+sandbox.vp=vp;
+
+sandbox.pct=x=>String(x)+'%';
+
+sandbox.tab='vcp2';
+
+assert.equal(
+  run('vcp2Match(vs)'),true
+);
+
+assert.equal(
+  run('vcp2Value(vs,"v2_score")'),80
+);
+
+assert.equal(
+  run('screenerCols()[3][0]'),'rs_selected'
+);
+
+controls.vcp2State.value='RETEST';
+
+assert.equal(
+  run('vcp2Match(vs)'),false
+);
+
+controls.vcp2State.value='';
+controls.onlyCandidate.checked=true;
+
+vs.vcp_v2.quality_pass=false;
+
+assert.equal(
+  run('vcp2Match(vs)'),false
+);
+
+vs.vcp_v2.quality_pass=true;
+
+assert.equal(
+  run('vcp2Match({})'),false
+);
+
+assert.equal(
+  run('vcp2Format("v2_ratio",null)'),'—'
+);
+
+run('drawVcp2Detail(vd,[],vs)');
+
+assert.match(
+  controls.vcp2Note.textContent,
+  /일치하지/
+);
+
+rectangles=0;
+
+run('drawVcp2Detail(vd,vp,vs)');
+
+assert.equal(rectangles,2);
+
+vs.vcp_state.event_date='085';
+vs.vcp_state.event_type='cross';
+
+markers=0;
+
+run('drawVcp2Detail(vd,vp,vs)');
+
+assert.equal(markers,1);
+
+run('drawVcp2Detail(vd,[],null)');
+
+assert.equal(
+  controls.vcp2Detail.hidden,true
+);
+
+console.log(
+  'VCP UI logic: PASS (11 assertions)'
 );
