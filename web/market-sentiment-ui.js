@@ -41,12 +41,22 @@ function renderMarketDetails(d) {
   $('marketHistoryKospi').textContent = sentimentScore(markets.KOSPI?.score) ? fmt(markets.KOSPI.score, 1) : '—';
   $('marketHistoryKosdaq').textContent = sentimentScore(markets.KOSDAQ?.score) ? fmt(markets.KOSDAQ.score, 1) : '—';
   drawMarketHistory(d);
+  renderExtremeAnalysis(d);
+
+  $('marketHistoryPeriod').onchange = () => drawMarketHistory(d);
+  $('extremeSignal').onchange = () => renderExtremeAnalysis(d);
 }
 
 function drawMarketHistory(d) {
   if (!d) return;
   const {ctx, w, h} = canvas('marketHistory');
-  const rows = (d.history || []).slice(-252);
+  const rows = marketHistoryRows(
+    d, $('marketHistoryPeriod').value
+  );
+
+  $('marketHistoryRange').textContent = rows.length
+    ? `${date(rows[0].date)} ~ ${date(rows[rows.length-1].date)} · ${rows.length}거래일 · 공통 0~100점 축 · 미산출 구간은 공백 표시`
+    : '유효한 과거 데이터 없음';
   const markets = d.market_sentiment || {};
   const maps = ['KOSPI', 'KOSDAQ'].map(m =>
     new Map((markets[m]?.history || []).map(r => [r.date, r.score]))
@@ -98,5 +108,160 @@ function drawMarketHistory(d) {
       ctx.fillText(date(rows[rows.length-1].date), right, h - 8);
     }
     ctx.textAlign = 'left';
+  }
+}
+function marketHistoryRows(d, period) {
+  const rows = d.history || [];
+  const n = Number(period);
+
+  if ([21, 63, 126, 252].includes(n)) {
+    return rows.slice(-n);
+  }
+
+  if (n !== 0) return rows.slice(-252);
+
+  const dates = new Set();
+
+  for (const m of ['KOSPI', 'KOSDAQ']) {
+    for (const r of d.market_sentiment?.[m]?.history || []) {
+      if (sentimentScore(r.score)) dates.add(r.date);
+    }
+  }
+
+  const start = rows.findIndex(
+    r => sentimentScore(r.fear) || dates.has(r.date)
+  );
+
+  return start < 0 ? [] : rows.slice(start);
+}
+
+function extremeZone(score) {
+  if (!sentimentScore(score)) return null;
+
+  return score < 20
+    ? 'fear'
+    : score >= 80
+      ? 'greed'
+      : 'other';
+}
+
+function extremeStats(d, signal) {
+  const rows = d.history || [];
+
+  const map = new Map(
+    (d.market_sentiment?.[signal]?.history || [])
+      .map(r => [r.date, r.score])
+  );
+
+  const scores = rows.map(
+    r => signal === 'ALL' ? r.fear : map.get(r.date)
+  );
+
+  const groups = ['fear', 'greed'].map(zone => {
+    const days = [];
+    const entries = [];
+
+    for (let i = 0; i < rows.length; i++) {
+      if (extremeZone(scores[i]) !== zone) continue;
+
+      days.push(i);
+
+      const prev = i ? extremeZone(scores[i-1]) : null;
+
+      if (prev !== null && prev !== zone) {
+        entries.push(i);
+      }
+    }
+
+    const results = [5, 21, 63].map(horizon => {
+      const values = [];
+
+      for (const i of entries) {
+        const a = rows[i]?.kospi;
+        const b = rows[i+horizon]?.kospi;
+
+        if (
+          !Number.isFinite(a) ||
+          !Number.isFinite(b) ||
+          a <= 0 || b <= 0
+        ) continue;
+
+        values.push(100 * (b/a - 1));
+      }
+
+      const n = values.length;
+
+      return {
+        n,
+        avg:n
+          ? values.reduce((s,v)=>s+v,0)/n
+          : null,
+        up:n
+          ? 100*values.filter(v=>v>0).length/n
+          : null
+      };
+    });
+
+    return {
+      zone,
+      days:days.length,
+      entries:entries.length,
+      last:entries.length
+        ? rows[entries[entries.length-1]].date
+        : null,
+      results
+    };
+  });
+
+  const valid = rows.filter(
+    (r,i)=>sentimentScore(scores[i])
+  );
+
+  return {
+    groups,
+    count:valid.length,
+    first:valid[0]?.date,
+    last:valid[valid.length-1]?.date
+  };
+}
+
+function renderExtremeAnalysis(d) {
+  const root = $('extremeRows');
+
+  root.replaceChildren();
+
+  const signal = $('extremeSignal').value;
+  const stats = extremeStats(d, signal);
+
+  $('extremeRange').textContent = stats.count
+    ? `${date(stats.first)} ~ ${date(stats.last)} · 유효 점수 ${stats.count}거래일`
+    : '유효 점수 없음';
+
+  for (const g of stats.groups) {
+    const tr = el('tr');
+
+    tr.append(
+      el('th', g.zone === 'fear'
+        ? '극단적 공포'
+        : '극단적 탐욕'),
+      el('td', `${g.days}일`),
+      el('td', `${g.entries}회`),
+      el('td', g.last ? date(g.last) : '—')
+    );
+
+    for (const s of g.results) {
+      const td = el('td');
+
+      td.append(
+        el('strong', s.n ? pct(s.avg) : '—'),
+        el('small',
+          `표본 ${s.n} · 상승 ${s.n ? fmt(s.up,1)+'%' : '—'}`,
+          'sub')
+      );
+
+      tr.append(td);
+    }
+
+    root.append(tr);
   }
 }
