@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from market_sentiment import build_market_sentiment
+from audit_trading_calendar import HISTORY_START
 ROOT=Path(__file__).resolve().parents[1]; DATA=ROOT/'data/v2'; DAYS=DATA/'days'; WEB=ROOT/'web/data'
 BASE='https://data-dbg.krx.co.kr/svc/apis/'; KST=dt.timezone(dt.timedelta(hours=9))
 MARKETS={'KOSPI':'stk','KOSDAQ':'ksq'}; COLS={'close':'TDD_CLSPRC','open':'TDD_OPNPRC','high':'TDD_HGPRC','low':'TDD_LWPRC','volume':'ACC_TRDVOL','value':'ACC_TRDVAL','cap':'MKTCAP','shares':'LIST_SHRS','change':'CMPPREVDD_PRC','pct':'FLUC_RT'}
@@ -285,7 +286,30 @@ def classify(row,meta):
 def collect(backfill,refresh=False):
     DATA.mkdir(parents=True,exist_ok=True); DAYS.mkdir(exist_ok=True)
     today=dt.datetime.now(KST).date(); today_s=today.strftime('%Y%m%d'); aux=load(DATA/'aux.json',{}); holidays=set(load(DATA/'holidays.json',[]));disabled=set(); attempts=0
-    dates=[today-dt.timedelta(days=i) for i in range(1200)]; dates=[d.strftime('%Y%m%d') for d in dates if d.weekday()<5]
+    history_days = (today - HISTORY_START).days + 1
+
+    dates = [
+        today - dt.timedelta(days=i)
+        for i in range(history_days)
+    ]
+
+    dates = [
+        d.strftime('%Y%m%d')
+        for d in dates
+        if d.weekday() < 5
+    ]
+
+    print(
+        'Collection history start:',
+        HISTORY_START.strftime('%Y%m%d'),
+        flush=True
+    )
+
+    print(
+        'Collection history calendar days:',
+        history_days,
+        flush=True
+    )
     aux_failures = {}
     aux_attempted = set()
 
