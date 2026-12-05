@@ -12,6 +12,7 @@ from instrument_audit import audit_classification
 from dashboard_v2 import classify
 from validate_market_sentiment import audit_market_sentiment
 from rs_metrics import audit_rs
+from rs_changes import audit_rs_changes
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/v2"
@@ -296,6 +297,19 @@ def main():
     print(
         "Multi-period RS validation:",
         "FAIL" if rs_errors else "PASS"
+    )
+    # Validate reconstructed historical RS and changes.
+    change_errors = audit_rs_changes(d)
+    errors.extend(change_errors)
+
+    print(
+        "RS change validation:",
+        "FAIL" if change_errors else "PASS"
+    )
+
+    print(
+        "RS rising stocks:",
+        sum(s.get('rs_rising') is True for s in d['stocks'])
     )    
     # GitHub Actions 검증 결과
     lines = [
