@@ -126,3 +126,63 @@ def check_baseline(root, base):
 def verify(root, artifact, restore, base):
     check_baseline(root, base)
     require(not artifact.is_symlink() and artifact.is_dir(), 'Missing artifact directory')
+    manifest = json.loads((artifact / 'manifest.json').read_text(encoding='utf-8'))
+    require(manifest['base_commit'] == base and manifest['runner_head'] == base,
+            'Artifact base mismatch')
+    require(manifest['status'] == 'unverified_recovery_candidate', 'Unexpected manifest status')
+    if os.environ.get('GITHUB_RUN_ID'):
+        require(manifest['run_id'] == os.environ['GITHUB_RUN_ID'], 'Wrong workflow run')
+    entries = manifest['files']
+    require(len(entries) == len(EXPECTED) and {e['path'] for e in entries} == EXPECTED,
+            'Missing, duplicate or unexpected manifest entries')
+    actual = {p.relative_to(artifact).as_posix() for p in artifact.rglob('*') if p.is_file()}
+    require(actual == EXPECTED | {'manifest.json'}, 'Unexpected artifact contents')
+    for entry in entries:
+        p = artifact / entry['path']
+        require(p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(artifact.resolve()),
+                'Unsafe artifact path')
+        require(p.stat().st_size == entry['bytes'] and digest(p) == entry['sha256'],
+                f'Artifact integrity mismatch: {entry["path"]}')
+        require(p.read_bytes() == (root / entry['path']).read_bytes(), 'Candidate bytes changed')
+    print('Recovery manifest and 4 candidate SHA-256 hashes: PASS', flush=True)
+    print('Non-allowlisted file excluded: PASS', flush=True)
+
+    restore_base = init_fixture(restore)
+    # Prove the artifact's corrupt snapshot still fails. Never promote blindly.
+    for name in (GOOD, BAD):
+        shutil.copyfile(artifact / name, restore / name)
+    bad_result = validate(restore)
+    require(bad_result.returncode != 0 and EXPECTED_ERROR in bad_result.stdout,
+            'Downloaded invalid candidate unexpectedly passed')
+    (restore / BAD).unlink()  # Only the synthetic restore workspace.
+    good_result = validate(restore)
+    print(good_result.stdout, end='', flush=True)
+    require(good_result.returncode == 0, 'Valid recovered snapshot failed validation')
+    require(digest(restore / GOOD) == digest(artifact / GOOD), 'Valid candidate bytes changed')
+    print('Downloaded invalid candidate rejected; valid candidate revalidated: PASS', flush=True)
+    # Simulate a later corrected response for the remaining missing date.
+    snapshot(restore / BAD)
+    final = validate(restore)
+    require(final.returncode == 0, 'Corrected synthetic snapshots failed validation')
+    check_baseline(restore, restore_base)
+    print('Corrected synthetic snapshot validation: PASS', flush=True)
+    print('Recovery integration: PASS', flush=True)
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest='mode', required=True)
+    for mode in ('prepare', 'expect-failure', 'verify'):
+        cmd = sub.add_parser(mode)
+        cmd.add_argument('--root', type=Path, required=True)
+        if mode == 'verify':
+            cmd.add_argument('--artifact', type=Path, required=True)
+            cmd.add_argument('--restore', type=Path, required=True)
+            cmd.add_argument('--base', required=True)
+    args = p.parse_args()
+    if args.mode == 'prepare':
+        prepare(args.root.resolve())
+    elif args.mode == 'expect-failure':
+        sys.exit(expect_failure(args.root.resolve()))
+    else:
+        verify(args.root.resolve(), args.artifact.resolve(), args.restore.resolve(), args.base)
