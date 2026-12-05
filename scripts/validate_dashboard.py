@@ -17,6 +17,7 @@ from rs_line import audit_rs_line
 from listing_history import audit_listing_history
 from vcp_v2 import audit_vcp_v2
 from vcp_state import audit_vcp_state
+from vcp_score import audit_vcp_score
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/v2"
@@ -436,6 +437,36 @@ def main():
                 for s in rows
             )
         )
+    # Validate experimental VCP quality scores.
+    score_errors = audit_vcp_score(d)
+
+    errors.extend(score_errors)
+
+    print(
+        "VCP score validation:",
+        "FAIL" if score_errors else "PASS"
+    )
+
+    scored = [
+        s for s in d['stocks']
+        if s.get('vcp_score') is not None
+    ]
+
+    if not score_errors:
+        scored.sort(
+            key=lambda s: s['vcp_score']['total'],
+            reverse=True
+        )
+
+        print("VCP scored stocks:", len(scored))
+
+        for s in scored[:10]:
+            print(
+                "VCP score top:",
+                s['name'],
+                s['vcp_score']['total'],
+                s['vcp_state']['status']
+            )
     # GitHub Actions 검증 결과
     lines = [
         "## Dashboard validation",
