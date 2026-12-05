@@ -8,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 from collections import Counter
 from data_freshness import build_freshness
 from notify_close_delay import latest_due
+from instrument_audit import audit_classification
+from dashboard_v2 import classify
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/v2"
@@ -228,11 +230,54 @@ def main():
         errors.append(
             "ECOS credit spread missing or expired"
         )
-    # 선택적 데이터 소스 경고
-    if d.get("verified_classification", 0) == 0:
-        warnings.append(
-            "KRX instrument classification unverified"
+    # Verify instrument classification by market.
+    snapshot_path = (
+        DATA / "days" / (d["date"] + ".csv.gz")
+    )
+
+    with gzip.open(
+        snapshot_path,
+        "rt",
+        encoding="utf-8"
+    ) as f:
+        raw_rows = list(csv.DictReader(f))
+
+    metadata_path = DATA / "metadata.json"
+
+    metadata = (
+        read_json(metadata_path)
+        if metadata_path.exists() else {}
+    )
+
+    stats, class_errors, class_warnings = (
+        audit_classification(
+            d,
+            raw_rows,
+            metadata,
+            classify
         )
+    )
+
+    errors.extend(class_errors)
+    warnings.extend(class_warnings)
+
+    for market, info in stats.items():
+        print(
+            f"Instrument audit: {market} "
+            f"total={info['total']} "
+            f"matched={info['matched']} "
+            f"direct={info['direct']} "
+            f"rule_excluded={info['rule_excluded']} "
+            f"estimated={info['estimated']} "
+            f"ordinary={info['ordinary']} "
+            f"active_ordinary={info['active_ordinary']} "
+            f"ranked={info['ranked']}"
+        )
+
+    print(
+        "Instrument classification audit:",
+        "FAIL" if class_errors else "PASS"
+    )
 
     # GitHub Actions 검증 결과
     lines = [
