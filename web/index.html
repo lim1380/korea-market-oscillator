@@ -80,6 +80,33 @@
     gap:8px;
     font-size:12px;
   }
+}.extreme-table th {
+  cursor:default;
+  position:static;
+}
+
+.extreme-table tbody tr {
+  cursor:default;
+}
+
+.extreme-table tbody th {
+  text-align:left;
+}
+
+.extreme-table td strong {
+  display:block;
+  font-size:18px;
+  font-variant-numeric:tabular-nums;
+}
+
+.extreme-table td small {
+  display:block;
+  margin-top:4px;
+  font-size:11px;
+}
+
+.extreme-table td {
+  min-width:95px;
 }</style></head><body><main><div class="head"><div><h1>한국 주식시장 대시보드</h1><div class="sub">Fear &amp; Greed · RS · VCP · KOSPI + KOSDAQ</div></div><div class="flex"><span id="asof" class="tag">데이터 로딩 중</span><button id="reload" class="primary">↻ 최신 데이터</button></div></div><div id="notice" class="notice hidden"></div>
 <section><h2>한국 공포·탐욕지수</h2><div class="market-gauge-grid">
   <div class="panel">
@@ -133,6 +160,20 @@
 
 <section class="panel">
   <h2>시장별 공포·탐욕지수 추이</h2>
+
+  <div class="flex">
+    <label for="marketHistoryPeriod" class="sub">
+      조회 기간
+    </label>
+
+    <select id="marketHistoryPeriod">
+      <option value="21">1개월</option>
+      <option value="63">3개월</option>
+      <option value="126">6개월</option>
+      <option value="252" selected>1년</option>
+      <option value="0">전체</option>
+    </select>
+  </div>
   <div class="flex market-history-legend">
     <span style="color:#ffd15b">
       ● 전체 <strong id="marketHistoryAll">—</strong>
@@ -147,10 +188,68 @@
   <canvas id="marketHistory"
           class="market-history-chart"
           role="img"
-          aria-label="최근 252거래일 시장별 공포 탐욕지수 비교">
+          aria-label="선택 기간 시장별 공포 탐욕지수 비교">
   </canvas>
-  <div class="sub">
-    최근 252거래일 · 공통 0~100점 축 · 미산출 구간은 공백 표시
+  <div class="sub" id="marketHistoryRange">
+    데이터 로딩 중
+  </div>
+</section><section class="panel">
+  <h2>극단적 공포·탐욕 구간 분석</h2>
+
+  <div class="flex">
+    <label for="extremeSignal" class="sub">
+      투자심리 신호
+    </label>
+
+    <select id="extremeSignal">
+      <option value="ALL">전체 시장</option>
+      <option value="KOSPI">KOSPI</option>
+      <option value="KOSDAQ">KOSDAQ</option>
+    </select>
+  </div>
+
+  <div class="sub" id="extremeRange">
+    데이터 로딩 중
+  </div>
+
+  <div class="tablewrap" style="margin-top:12px">
+    <table class="extreme-table">
+      <thead>
+        <tr>
+          <th>심리 구간</th>
+          <th>해당 거래일</th>
+          <th>진입 횟수</th>
+          <th>최근 진입일</th>
+          <th>5거래일 후</th>
+          <th>21거래일 후</th>
+          <th>63거래일 후</th>
+        </tr>
+      </thead>
+      <tbody id="extremeRows"></tbody>
+    </table>
+  </div>
+
+  <div class="sub" style="margin-top:10px">
+    전체 유효 이력 기준 · 극단적 공포 20점 미만 ·
+    극단적 탐욕 80점 이상
+  </div>
+
+  <div class="sub" style="margin-top:6px">
+    이전 유효 거래일과 다른 극단 구간에 진입한 첫날을
+    하나의 사건으로 계산합니다.
+    최초 산출일 또는 결측 직후 진입은 제외합니다.
+  </div>
+
+  <div class="sub" style="margin-top:6px">
+    수익률은 모든 신호에 대해 KOSPI 지수 종가 기준입니다.
+    KOSDAQ 자체 수익률은 아닙니다.
+    배당 및 거래비용은 반영하지 않습니다.
+  </div>
+
+  <div class="sub" style="margin-top:6px">
+    수익률 관측 기간이 완료된 표본만 계산합니다.
+    사건별 관측 기간은 겹칠 수 있으며,
+    실제 투자전략의 백테스트 결과는 아닙니다.
   </div>
 </section><section><div class="statgrid"><div class="stat"><span class="label">전체 상장 주권</span><strong id="total">—</strong><small id="markets" class="sub"></small></div><div class="stat"><span class="label">RS 산출 가능</span><strong id="ranked">—</strong><small id="coverage" class="sub"></small></div><div class="stat"><span class="label">Trend Template 통과</span><strong id="passed">—</strong><small id="vcpCount" class="sub"></small></div></div></section>
 <section><h2 id="tabletitle">주도주 스크리너</h2><div class="sub" id="tableinfo">상대강도 1~99점 · 미너비니 추세 조건</div><div class="tabs" id="tabs"><button data-tab="trend" class="active">주도주</button><button data-tab="vcp">★ VCP 후보</button><button data-tab="all">전 종목</button><button data-tab="new">신규 편입</button><button data-tab="removed">이탈</button><button data-tab="watch">관심종목</button></div><div class="filters"><input id="search" type="search" placeholder="종목명 / 코드"><select id="market"><option value="">전체 시장</option><option>KOSPI</option><option>KOSDAQ</option></select><label class="filterlabel">RS ≥ <input id="minRS" type="number" min="0" max="99" value="70"></label><label class="filterlabel">거래대금(억) ≥ <input id="minValue" type="number" min="0" value="0"></label><label class="filterlabel">시총(억) ≥ <input id="minCap" type="number" min="0" value="0"></label><label class="filterlabel"><input id="onlyCandidate" type="checkbox">VCP 후보만</label><span class="spacer"></span><button id="csv">CSV 저장</button></div><div class="flex"><span id="count" class="sub"></span><span class="spacer"></span><span class="sub">헤더 클릭: 정렬 · 종목 클릭: 차트 · ☆: 관심종목</span></div><div class="tablewrap"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div><div class="pager"><span id="pageInfo" class="sub"></span><div><button id="prev">이전</button> <button id="next">다음</button></div></div></section>
