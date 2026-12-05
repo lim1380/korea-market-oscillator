@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from collections import Counter
+from data_freshness import build_freshness
+from notify_close_delay import latest_due
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/v2"
@@ -59,11 +61,13 @@ def main():
         f"minimum required: {expected}"
     )
 
-    if (
-        latest < now.date()
-        and is_session(now.date(), holidays)
-    ):
-        warnings.append("Today close pending")
+    due = latest_due(now, holidays)
+
+    if d["date"] < due:
+        warnings.append(
+            f"KRX close overdue: "
+            f"expected={due}, actual={d['date']}"
+        )
 
     history = d["history"]
     stocks = d["stocks"]
@@ -167,7 +171,63 @@ def main():
                 valid_number(rs) and 1 <= rs <= 99,
                 f"Invalid RS: {s['key']}"
             )
+    # Verify source freshness against raw observations.
+    saved = sorted(
+        p.name[:8]
+        for p in (DATA / "days").glob("*.csv.gz")
+    )
 
+    check(
+        bool(saved) and d["date"] == saved[-1],
+        "Dashboard date differs from latest snapshot"
+    )
+
+    actual = build_freshness(
+        dates,
+        read_json(DATA / "aux.json"),
+        read_json(DATA / "credit.json")
+    )
+
+    check(
+        d.get("data_freshness") == actual,
+        "Dashboard source freshness mismatch"
+    )
+
+    for field in ("kospi", "vkospi", "bond"):
+        info = actual[field]
+
+        check(
+            info["status"] == "fresh",
+            f"KRX auxiliary observation missing: {field}"
+        )
+
+        print(
+            f"Source freshness: {field} "
+            f"{info['status']} "
+            f"observed={info['observed_date']} "
+            f"lag={info['lag_sessions']}"
+        )
+
+    info = actual["credit"]
+
+    print(
+        f"Source freshness: credit "
+        f"{info['status']} "
+        f"observed={info['observed_date']} "
+        f"lag={info['lag_sessions']}"
+    )
+
+    if info["status"] == "carried":
+        warnings.append(
+            f"ECOS credit spread carried forward: "
+            f"{info['lag_sessions']} session(s), "
+            f"observed={info['observed_date']}"
+        )
+
+    elif info["status"] != "fresh":
+        errors.append(
+            "ECOS credit spread missing or expired"
+        )
     # 선택적 데이터 소스 경고
     if d.get("verified_classification", 0) == 0:
         warnings.append(
