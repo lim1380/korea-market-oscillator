@@ -23,7 +23,8 @@ def fingerprint():
 
     files.update(DATA / n for n in (
         'aux.json', 'credit.json', 'metadata.json',
-        'holidays.json', 'last_candidates.json'
+        'holidays.json', 'last_candidates.json',
+        'sectors.csv'
     ))
 
     digest = hashlib.sha256()
