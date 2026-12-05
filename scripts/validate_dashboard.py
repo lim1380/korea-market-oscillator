@@ -13,6 +13,7 @@ from dashboard_v2 import classify
 from validate_market_sentiment import audit_market_sentiment
 from rs_metrics import audit_rs
 from rs_changes import audit_rs_changes
+from rs_line import audit_rs_line
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/v2"
@@ -310,7 +311,32 @@ def main():
     print(
         "RS rising stocks:",
         sum(s.get('rs_rising') is True for s in d['stocks'])
-    )    
+    )
+    # Validate relative strength line signals.
+    line_errors = audit_rs_line(d)
+
+    errors.extend(line_errors)
+
+    print(
+        "RS Line validation:",
+        "FAIL" if line_errors else "PASS"
+    )
+
+    for market in ("KOSPI", "KOSDAQ"):
+        rows = [
+            s for s in d['stocks']
+            if s['market'] == market
+        ]
+
+        print(
+            "RS Line audit:", market,
+            "valid=",
+            sum(s.get('rs_line') is not None for s in rows),
+            "new_high=",
+            sum(s.get('rs_line_high_52w') is True for s in rows),
+            "leading=",
+            sum(s.get('rs_line_leading') is True for s in rows)
+        )
     # GitHub Actions 검증 결과
     lines = [
         "## Dashboard validation",
