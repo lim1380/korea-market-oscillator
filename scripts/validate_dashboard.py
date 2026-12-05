@@ -16,6 +16,7 @@ from rs_changes import audit_rs_changes
 from rs_line import audit_rs_line
 from listing_history import audit_listing_history
 from vcp_v2 import audit_vcp_v2
+from vcp_state import audit_vcp_state
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/v2"
@@ -395,6 +396,44 @@ def main():
                 s['vcp_v2']['quality_pass'] is True
                 for s in rows
                 if s.get('vcp_v2') is not None
+            )
+        )
+    # Recalculate VCP states from published chart data.
+    state_errors = audit_vcp_state(
+        d, WEB / "charts"
+    )
+
+    errors.extend(state_errors)
+
+    print(
+        "VCP state validation:",
+        "FAIL" if state_errors else "PASS"
+    )
+
+    for market in ("KOSPI", "KOSDAQ"):
+        rows = [
+            s for s in d['stocks']
+            if s['market'] == market
+            and s.get('vcp_state') is not None
+        ]
+
+        print(
+            "VCP state audit:", market,
+            "patterns=", len(rows),
+            "ready=",
+            sum(
+                s['vcp_state']['status']=='READY'
+                for s in rows
+            ),
+            "retest=",
+            sum(
+                s['vcp_state']['status']=='RETEST'
+                for s in rows
+            ),
+            "extended=",
+            sum(
+                s['vcp_state']['status']=='EXTENDED'
+                for s in rows
             )
         )
     # GitHub Actions 검증 결과
