@@ -11,6 +11,7 @@ from krx_api import KRXError, request_rows
 from rs_metrics import build_period_rs, as_number
 from rs_changes import build_rs_changes
 from rs_line import build_rs_line
+from listing_history import build_listing_history
 ROOT=Path(__file__).resolve().parents[1]; DATA=ROOT/'data/v2'; DAYS=DATA/'days'; WEB=ROOT/'web/data'
 BASE='https://data-dbg.krx.co.kr/svc/apis/'; KST=dt.timezone(dt.timedelta(hours=9))
 MARKETS={'KOSPI':'stk','KOSDAQ':'ksq'}; COLS={'close':'TDD_CLSPRC','open':'TDD_OPNPRC','high':'TDD_HGPRC','low':'TDD_LWPRC','volume':'ACC_TRDVOL','value':'ACC_TRDVAL','cap':'MKTCAP','shares':'LIST_SHRS','change':'CMPPREVDD_PRC','pct':'FLUC_RT'}
@@ -754,6 +755,19 @@ def build():
         eligible,
         rs_benchmark
     )
+
+    listing_history = build_listing_history(
+        df, dates, latest, eligible
+    )
+
+    print(
+        'New listing candidates:',
+        sum(
+            x['new_listing_candidate']
+            for x in listing_history.values()
+        ),
+        flush=True
+    )
     ma={w:adj.rolling(w,min_periods=w).mean() for w in [20,50,60,150,200]}; hi52=ah.rolling(252,min_periods=252).max().iloc[-1];lo52=al.rolling(252,min_periods=252).min().iloc[-1]
     sectfile=DATA/'sectors.csv';sectors={}
     if sectfile.exists():
@@ -771,15 +785,31 @@ def build():
         stocks[-1].update(period_rs[k])
         stocks[-1].update(rs_changes[k])
         stocks[-1].update(rs_lines[k])
+        stocks[-1].update(listing_history[k])
 
         stocks[-1]['rs_weighted_score'] = (
             as_number(score.get(k))
         )
         # Publish per-stock charts only after approved data use; files lazy-loaded by browser.
+        relative = (a / rs_benchmark).where(
+            ~unknown[k] & rs_benchmark.gt(0)
+        )
+
         j0=max(0,n-252);points=[]
         for i in range(j0,n):
             if pd.isna(a.iloc[i]):continue
-            points.append([dates[i],nullable(ao[k].iloc[i]),nullable(ah[k].iloc[i]),nullable(al[k].iloc[i]),nullable(a.iloc[i]),nullable(av[k].iloc[i],0),nullable(ma[50][k].iloc[i]),nullable(ma[150][k].iloc[i]),nullable(ma[200][k].iloc[i])])
+            points.append([
+                dates[i],
+                nullable(ao[k].iloc[i]),
+                nullable(ah[k].iloc[i]),
+                nullable(al[k].iloc[i]),
+                nullable(a.iloc[i]),
+                nullable(av[k].iloc[i],0),
+                nullable(ma[50][k].iloc[i]),
+                nullable(ma[150][k].iloc[i]),
+                nullable(ma[200][k].iloc[i]),
+                as_number(relative.iloc[i])
+            ])
         dump(charts/(k.replace(':','_')+'.json'),points)
     stocks.sort(key=lambda r:(r['rs'] is not None,r['rs'] or 0,r['value'] or 0),reverse=True)
     # Historical universe: all observed KRX stock rows, excludes known current non-common codes; no claim of point-in-time verified classification.
