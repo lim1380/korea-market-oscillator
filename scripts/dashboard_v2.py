@@ -8,6 +8,7 @@ from market_sentiment import build_market_sentiment
 from audit_trading_calendar import HISTORY_START
 from data_freshness import build_freshness
 from krx_api import KRXError, request_rows
+from rs_metrics import build_period_rs, as_number
 ROOT=Path(__file__).resolve().parents[1]; DATA=ROOT/'data/v2'; DAYS=DATA/'days'; WEB=ROOT/'web/data'
 BASE='https://data-dbg.krx.co.kr/svc/apis/'; KST=dt.timezone(dt.timedelta(hours=9))
 MARKETS={'KOSPI':'stk','KOSDAQ':'ksq'}; COLS={'close':'TDD_CLSPRC','open':'TDD_OPNPRC','high':'TDD_HGPRC','low':'TDD_LWPRC','volume':'ACC_TRDVOL','value':'ACC_TRDVAL','cap':'MKTCAP','shares':'LIST_SHRS','change':'CMPPREVDD_PRC','pct':'FLUC_RT'}
@@ -719,6 +720,13 @@ def build():
         count=s.count()
         return ((s.rank(method='average')-1)*98/max(1,count-1)+1).round() if count>1 else s.where(s.isna(),50)
     rank=rs_rank(score);ranks={m:rs_rank(score.where(latest.market==m)) for m in MARKETS}
+
+    period_rs = build_period_rs(
+        adj,
+        unknown,
+        eligible,
+        latest.market
+    )
     ma={w:adj.rolling(w,min_periods=w).mean() for w in [20,50,60,150,200]}; hi52=ah.rolling(252,min_periods=252).max().iloc[-1];lo52=al.rolling(252,min_periods=252).min().iloc[-1]
     sectfile=DATA/'sectors.csv';sectors={}
     if sectfile.exists():
@@ -733,6 +741,11 @@ def build():
         if passed and not known[k].iloc[-90:].any():v=vcp(ah[k].to_numpy(),al[k].to_numpy(),c,av[k].to_numpy(),nullable(a.iloc[-2]))
         ret3=nullable((a.iloc[-1]/a.iloc[-64]-1)*100) if n>=64 and a.iloc[-64:].notna().all() and not unknown[k].iloc[-64:].any() else None
         stocks.append({'key':k,'code':r.code,'name':r['name'],'market':r.market,'sector':sectors.get(r.code,'미분류'),'kind':r.kind,'class_source':r.class_source,'active':bool(active[k]),'close':c,'pct':pct,'rs':rs,'rs_market':nullable(ranks[r.market].get(k),0),'high_gap':nullable((c/h-1)*100) if c and h else None,'low_gain':nullable((c/l-1)*100) if c and l else None,'ret3':ret3,'value':nullable(r.value/1e8),'cap':nullable(r.cap/1e8),'passed':passed,'failed':[x for x,y in checks.items() if not y] if checks else ['데이터 부족 또는 스크리닝 제외'],'vcp':v,'history':int(a.notna().sum())})
+        stocks[-1].update(period_rs[k])
+
+        stocks[-1]['rs_weighted_score'] = (
+            as_number(score.get(k))
+        )
         # Publish per-stock charts only after approved data use; files lazy-loaded by browser.
         j0=max(0,n-252);points=[]
         for i in range(j0,n):
