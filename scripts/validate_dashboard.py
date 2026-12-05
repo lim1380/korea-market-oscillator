@@ -10,6 +10,7 @@ from data_freshness import build_freshness
 from notify_close_delay import latest_due
 from instrument_audit import audit_classification
 from dashboard_v2 import classify
+from validate_market_sentiment import audit_market_sentiment
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/v2"
@@ -278,7 +279,14 @@ def main():
         "Instrument classification audit:",
         "FAIL" if class_errors else "PASS"
     )
+    # Validate market-specific sentiment.
+    sentiment_errors = audit_market_sentiment(d)
+    errors.extend(sentiment_errors)
 
+    print(
+        "Market sentiment validation:",
+        "FAIL" if sentiment_errors else "PASS"
+    )
     # GitHub Actions 검증 결과
     lines = [
         "## Dashboard validation",
