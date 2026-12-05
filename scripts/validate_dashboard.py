@@ -14,6 +14,7 @@ from validate_market_sentiment import audit_market_sentiment
 from rs_metrics import audit_rs
 from rs_changes import audit_rs_changes
 from rs_line import audit_rs_line
+from listing_history import audit_listing_history
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/v2"
@@ -336,6 +337,29 @@ def main():
             sum(s.get('rs_line_high_52w') is True for s in rows),
             "leading=",
             sum(s.get('rs_line_leading') is True for s in rows)
+        )
+    # Validate first observed listing history.
+    listing_errors = audit_listing_history(d)
+    errors.extend(listing_errors)
+
+    print(
+        "Listing history validation:",
+        "FAIL" if listing_errors else "PASS"
+    )
+
+    for market in ("KOSPI", "KOSDAQ"):
+        rows = [
+            s for s in d['stocks']
+            if s['market'] == market
+            and s.get('new_listing_candidate') is True
+        ]
+
+        print(
+            "New listing audit:", market,
+            "total=", len(rows),
+            "RS1M=", sum(s['rs_1m'] is not None for s in rows),
+            "RS3M=", sum(s['rs_3m'] is not None for s in rows),
+            "RS6M=", sum(s['rs_6m'] is not None for s in rows)
         )
     # GitHub Actions 검증 결과
     lines = [
