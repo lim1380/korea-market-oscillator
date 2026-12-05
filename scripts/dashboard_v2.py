@@ -12,6 +12,7 @@ from rs_metrics import build_period_rs, as_number
 from rs_changes import build_rs_changes
 from rs_line import build_rs_line
 from listing_history import build_listing_history
+from vcp_v2 import detect_vcp_v2
 ROOT=Path(__file__).resolve().parents[1]; DATA=ROOT/'data/v2'; DAYS=DATA/'days'; WEB=ROOT/'web/data'
 BASE='https://data-dbg.krx.co.kr/svc/apis/'; KST=dt.timezone(dt.timedelta(hours=9))
 MARKETS={'KOSPI':'stk','KOSDAQ':'ksq'}; COLS={'close':'TDD_CLSPRC','open':'TDD_OPNPRC','high':'TDD_HGPRC','low':'TDD_LWPRC','volume':'ACC_TRDVOL','value':'ACC_TRDVAL','cap':'MKTCAP','shares':'LIST_SHRS','change':'CMPPREVDD_PRC','pct':'FLUC_RT'}
@@ -780,12 +781,28 @@ def build():
             checks={'주가>150·200일선':c>m[150] and c>m[200],'150일선>200일선':m[150]>m[200],'200일선 상승':m[200]>ma[200][k].iloc[-21],'50일선>150·200일선':m[50]>max(m[150],m[200]),'주가>50일선':c>m[50],'저가 대비 +30%':c>=1.3*l,'고가 대비 -25% 이내':c>=.75*h,'RS≥70':rs>=70}
         passed=bool(checks and all(checks.values()));v=None
         if passed and not known[k].iloc[-90:].any():v=vcp(ah[k].to_numpy(),al[k].to_numpy(),c,av[k].to_numpy(),nullable(a.iloc[-2]))
+
+        v2 = None
+
+        if (
+            passed
+            and not known[k].iloc[-90:].any()
+            and not unknown[k].iloc[-90:].any()
+        ):
+            v2 = detect_vcp_v2(
+                dates,
+                ah[k].to_numpy(),
+                al[k].to_numpy(),
+                av[k].to_numpy(),
+                value[k].to_numpy()
+            )
         ret3=nullable((a.iloc[-1]/a.iloc[-64]-1)*100) if n>=64 and a.iloc[-64:].notna().all() and not unknown[k].iloc[-64:].any() else None
         stocks.append({'key':k,'code':r.code,'name':r['name'],'market':r.market,'sector':sectors.get(r.code,'미분류'),'kind':r.kind,'class_source':r.class_source,'active':bool(active[k]),'close':c,'pct':pct,'rs':rs,'rs_market':nullable(ranks[r.market].get(k),0),'high_gap':nullable((c/h-1)*100) if c and h else None,'low_gain':nullable((c/l-1)*100) if c and l else None,'ret3':ret3,'value':nullable(r.value/1e8),'cap':nullable(r.cap/1e8),'passed':passed,'failed':[x for x,y in checks.items() if not y] if checks else ['데이터 부족 또는 스크리닝 제외'],'vcp':v,'history':int(a.notna().sum())})
         stocks[-1].update(period_rs[k])
         stocks[-1].update(rs_changes[k])
         stocks[-1].update(rs_lines[k])
         stocks[-1].update(listing_history[k])
+        stocks[-1]['vcp_v2'] = v2
 
         stocks[-1]['rs_weighted_score'] = (
             as_number(score.get(k))
@@ -811,6 +828,57 @@ def build():
                 as_number(relative.iloc[i])
             ])
         dump(charts/(k.replace(':','_')+'.json'),points)
+    legacy_vcp = [
+        s for s in stocks
+        if s['vcp'] is not None
+    ]
+
+    v2_patterns = [
+        s for s in stocks
+        if s['vcp_v2'] is not None
+    ]
+
+    v2_quality = [
+        s for s in v2_patterns
+        if s['vcp_v2']['quality_pass']
+    ]
+
+    print(
+        'VCP comparison:',
+        'legacy_patterns=', len(legacy_vcp),
+        'legacy_candidates=',
+        sum(
+            s['vcp']['status'] == 'VCP 후보'
+            for s in legacy_vcp
+        ),
+        'v2_patterns=', len(v2_patterns),
+        'v2_quality_pass=', len(v2_quality),
+        'overlap=',
+        sum(
+            s['vcp'] is not None
+            for s in v2_patterns
+        ),
+        flush=True
+    )
+
+    for flag in (
+        'tight', 'fresh', 'dry',
+        'leg_volume', 'liquidity'
+    ):
+        print(
+            'VCP V2 quality:', flag,
+            'pass=',
+            sum(
+                s['vcp_v2']['quality_flags'][flag]
+                for s in v2_patterns
+            ),
+            'fail=',
+            sum(
+                not s['vcp_v2']['quality_flags'][flag]
+                for s in v2_patterns
+            ),
+            flush=True
+        )
     stocks.sort(key=lambda r:(r['rs'] is not None,r['rs'] or 0,r['value'] or 0),reverse=True)
     # Historical universe: all observed KRX stock rows, excludes known current non-common codes; no claim of point-in-time verified classification.
     exclusions=latest.index[~ordinary];histcols=[k for k in allkeys if k not in exclusions];ac=adj[histcols];ar=ret[histcols];vv=value[histcols];
