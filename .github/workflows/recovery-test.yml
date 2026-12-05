@@ -1,0 +1,73 @@
+name: Recovery integration test (synthetic only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  recovery-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Prepare isolated synthetic Git repository
+        id: fixture
+        run: python scripts/recovery_integration.py prepare --root "$RUNNER_TEMP/recovery-fixture"
+
+      - name: Intentionally reject invalid synthetic snapshot
+        id: validate
+        continue-on-error: true
+        run: python scripts/recovery_integration.py expect-failure --root "$RUNNER_TEMP/recovery-fixture"
+
+      - name: Assert expected validation failure
+        env:
+          OUTCOME: ${{ steps.validate.outcome }}
+          EXPECTED: ${{ steps.validate.outputs.expected_failure }}
+        run: |
+          test "$OUTCOME" = failure
+          test "$EXPECTED" = true
+          echo 'Expected failure confirmed; no persistence or Pages deployment will run'
+
+      - name: Prepare synthetic recovery candidate files
+        id: backup
+        if: ${{ steps.validate.outcome == 'failure' && steps.validate.outputs.expected_failure == 'true' }}
+        env:
+          BASE: ${{ steps.fixture.outputs.base }}
+        run: |
+          python "$RUNNER_TEMP/recovery-fixture/scripts/preserve_recovery.py" \
+            --base "$BASE" --output "$RUNNER_TEMP/recovery-data"
+
+      - name: Assert recovery candidates exist
+        env:
+          HAS_FILES: ${{ steps.backup.outputs.has_files }}
+        run: test "$HAS_FILES" = true
+
+      - name: Upload synthetic recovery artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/recovery-data/
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Download synthetic recovery artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: synthetic-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/recovery-download/
+
+      - name: Verify artifact integrity and selective restoration
+        env:
+          BASE: ${{ steps.fixture.outputs.base }}
+        run: |
+          python scripts/recovery_integration.py verify \
+            --root "$RUNNER_TEMP/recovery-fixture" \
+            --artifact "$RUNNER_TEMP/recovery-download" \
+            --restore "$RUNNER_TEMP/recovery-restore" \
+            --base "$BASE"
