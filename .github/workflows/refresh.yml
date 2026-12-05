@@ -53,7 +53,7 @@ jobs:
       - name: Install numeric libraries
         run: python -m pip install 'numpy>=1.26,<3' 'pandas>=2.1,<3'
       - name: Run offline unit tests
-        run: python scripts/test_dashboard_v2.py
+        run: python -m unittest discover -s scripts -p 'test_*.py' -v
       - name: Record collection base commit
         id: collect_base
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"        
