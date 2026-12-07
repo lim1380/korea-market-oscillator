@@ -19,6 +19,7 @@ from vcp_v2 import audit_vcp_v2
 from vcp_state import audit_vcp_state
 from vcp_score import audit_vcp_score
 from sector_mapping import load_sector_mapping
+from sector_periods import audit_sector_periods
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/v2"
@@ -512,6 +513,40 @@ def main():
             f"{mapped/len(rows)*100:.2f}%"
             if rows else "N/A"
         )
+    # Validate sector period returns and rankings.
+    period_errors = audit_sector_periods(d)
+
+    errors.extend(period_errors)
+
+    print(
+        "Sector period validation:",
+        "FAIL" if period_errors else "PASS"
+    )
+
+    if not period_errors:
+        for p in ('1m','3m','6m','12m'):
+            ranked_sectors = [
+                g for g in d['sectors']
+                if g['periods'][p]['rs'] is not None
+            ]
+
+            ranked_sectors.sort(
+                key=lambda g: g['periods'][p]['return_pct'],
+                reverse=True
+            )
+
+            print(
+                "Sector period audit:", p,
+                "ranked=", len(ranked_sectors)
+            )
+
+            for g in ranked_sectors[:3]:
+                print(
+                    "Sector period top:", p,
+                    g['sector'],
+                    round(g['periods'][p]['return_pct'],2),
+                    g['periods'][p]['rs']
+                )
     # GitHub Actions 검증 결과
     lines = [
         "## Dashboard validation",
