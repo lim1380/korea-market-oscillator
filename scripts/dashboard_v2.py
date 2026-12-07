@@ -15,6 +15,7 @@ from listing_history import build_listing_history
 from vcp_v2 import detect_vcp_v2
 from vcp_state import classify_vcp_state, print_vcp_states
 from vcp_score import build_vcp_score
+from sector_mapping import load_sector_mapping
 ROOT=Path(__file__).resolve().parents[1]; DATA=ROOT/'data/v2'; DAYS=DATA/'days'; WEB=ROOT/'web/data'
 BASE='https://data-dbg.krx.co.kr/svc/apis/'; KST=dt.timezone(dt.timedelta(hours=9))
 MARKETS={'KOSPI':'stk','KOSDAQ':'ksq'}; COLS={'close':'TDD_CLSPRC','open':'TDD_OPNPRC','high':'TDD_HGPRC','low':'TDD_LWPRC','volume':'ACC_TRDVOL','value':'ACC_TRDVAL','cap':'MKTCAP','shares':'LIST_SHRS','change':'CMPPREVDD_PRC','pct':'FLUC_RT'}
@@ -772,9 +773,16 @@ def build():
         flush=True
     )
     ma={w:adj.rolling(w,min_periods=w).mean() for w in [20,50,60,150,200]}; hi52=ah.rolling(252,min_periods=252).max().iloc[-1];lo52=al.rolling(252,min_periods=252).min().iloc[-1]
-    sectfile=DATA/'sectors.csv';sectors={}
-    if sectfile.exists():
-        sf=pd.read_csv(sectfile,dtype=str);sectors=dict(zip(sf.code,sf.sector))
+    sectors = load_sector_mapping(
+        DATA/'sectors.csv',
+        latest.to_dict('records')
+    )
+
+    print(
+        'Sector mapping:',
+        len(sectors), '/', len(latest),
+        flush=True
+    )
     stocks=[];charts=WEB/'charts';charts.mkdir(parents=True,exist_ok=True)
     for k,r in latest.iterrows():
         c=nullable(r.close);a=adj[k];rs=nullable(rank.get(k),0);h=nullable(hi52[k]);l=nullable(lo52[k]);m={w:nullable(ma[w][k].iloc[-1]) for w in ma};pct=nullable(r.pct);valid_history=bool(rs is not None and all(m[w] is not None for w in [50,150,200]) and n>=220 and pd.notna(ma[200][k].iloc[-21]) and h and l and c)
