@@ -21,6 +21,7 @@ from vcp_score import audit_vcp_score
 from sector_mapping import load_sector_mapping
 from sector_periods import audit_sector_periods
 from sector_rotation import audit_sector_rotation
+from sector_breadth import audit_sector_breadth
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/v2"
@@ -606,6 +607,51 @@ def main():
                 "share_delta=",
                 g['turnover']['share_delta_pp']
             )
+    # Validate sector breadth metrics.
+    breadth_errors = audit_sector_breadth(d)
+
+    errors.extend(breadth_errors)
+
+    print(
+        "Sector breadth validation:",
+        "FAIL" if breadth_errors else "PASS"
+    )
+
+    if not breadth_errors:
+
+        for metric in (
+            'price_high_52w',
+            'rs_line_high_52w',
+            'rs90',
+            'rs80',
+            'above_ma50',
+            'above_ma200'
+        ):
+            leaders = [
+                g for g in d['sectors']
+
+                if g['breadth']['metrics'][
+                    metric
+                ]['pct'] is not None
+            ]
+
+            leaders.sort(
+                key=lambda g: g['breadth']['metrics'][
+                    metric
+                ]['pct'],
+                reverse=True
+            )
+
+            for g in leaders[:5]:
+
+                print(
+                    "Sector breadth top:",
+                    metric,
+                    g['sector'],
+                    g['breadth']['metrics'][
+                        metric
+                    ]['pct']
+                )
     # GitHub Actions 검증 결과
     lines = [
         "## Dashboard validation",
