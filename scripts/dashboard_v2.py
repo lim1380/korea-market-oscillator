@@ -17,6 +17,7 @@ from vcp_state import classify_vcp_state, print_vcp_states
 from vcp_score import build_vcp_score
 from sector_mapping import load_sector_mapping
 from sector_periods import build_sector_periods
+from sector_rotation import build_sector_rotation
 ROOT=Path(__file__).resolve().parents[1]; DATA=ROOT/'data/v2'; DAYS=DATA/'days'; WEB=ROOT/'web/data'
 BASE='https://data-dbg.krx.co.kr/svc/apis/'; KST=dt.timezone(dt.timedelta(hours=9))
 MARKETS={'KOSPI':'stk','KOSDAQ':'ksq'}; COLS={'close':'TDD_CLSPRC','open':'TDD_OPNPRC','high':'TDD_HGPRC','low':'TDD_LWPRC','volume':'ACC_TRDVOL','value':'ACC_TRDVAL','cap':'MKTCAP','shares':'LIST_SHRS','change':'CMPPREVDD_PRC','pct':'FLUC_RT'}
@@ -974,6 +975,64 @@ def build():
             ),
             flush=True
         )
+
+    sector_rotation = build_sector_rotation(
+        stocks,
+        adj,
+        unknown,
+        volume,
+        value
+    )
+
+    for group in groups:
+
+        group.update(
+            sector_rotation[group['sector']]
+        )
+
+    for lag in ('5','21'):
+
+        print(
+            'Sector rotation:',
+            lag,
+            'date=',
+            groups[0]['rotation'][lag]['date']
+            if groups else None,
+            flush=True
+        )
+
+        for p in ('1m','3m','6m','12m'):
+
+            print(
+                'Sector RS change:',
+                lag,p,
+                'comparable=',
+                sum(
+                    g['rotation'][lag]['delta'][p] is not None
+                    for g in groups
+                ),
+                flush=True
+            )
+
+    print(
+        'Sector turnover:',
+        'today=',
+        sum(
+            g['turnover']['today']['share_pct'] is not None
+            for g in groups
+        ),
+        'recent5=',
+        sum(
+            g['turnover']['recent5']['share_pct'] is not None
+            for g in groups
+        ),
+        'prior20=',
+        sum(
+            g['turnover']['prior20']['share_pct'] is not None
+            for g in groups
+        ),
+        flush=True
+    )
 
     groups.sort(key=lambda x:x['mean_rs'] or -1,reverse=True)
     hst=[{'date':d,'fear':nullable(fear.loc[d],1),'kospi':nullable(idx.loc[d])} for d in dates]
