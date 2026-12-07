@@ -593,3 +593,281 @@ console.log(
     'metrics, nulls, ties, empty data)'
   );
 })();
+// STEP 8-E-3: Sector breadth UI regression.
+(function breadthRegression() {
+  assert.match(html, /id="sectorBreadth"/);
+
+  assert.match(
+    html,
+    /<script src="sector-breadth-ui\.js"><\/script>/
+  );
+
+  assert.match(
+    html,
+    /renderSector\(\);renderSectorBreadth\(d\);/
+  );
+
+  function element(tag,text,cl) {
+    return {
+      tag,
+      textContent:text??'',
+      className:cl??'',
+      value:'',
+      attrs:{},
+      children:[],
+
+      append(...nodes) {
+        this.children.push(...nodes);
+      },
+
+      replaceChildren(...nodes) {
+        this.children=nodes;
+        this.textContent='';
+      },
+
+      setAttribute(k,v) {
+        this.attrs[k]=v;
+      },
+
+      querySelector(s) {
+        return this.children.find(n=>
+          Object.hasOwn(
+            n.attrs,s.slice(1,-1)
+          )
+        )??null;
+      }
+    };
+  }
+
+  const root=element('div');
+
+  const keys=[
+    'rs80',
+    'rs90',
+    'price_high_52w',
+    'rs_line_high_52w',
+    'above_ma50',
+    'above_ma200'
+  ];
+
+  const make=(
+    sector,p,d5,d21,vcp,active
+  )=>{
+    const metric=x=>({
+      pct:x,
+      hits:x==null?0:x/10,
+      valid:x==null?0:10,
+      coverage_pct:x==null?0:100
+    });
+
+    const all=x=>Object.fromEntries(
+      keys.map(k=>[k,metric(x)])
+    );
+
+    const history=(delta,date)=>({
+      date,
+
+      prior:{
+        metrics:all(
+          p==null||delta==null
+            ?null:p-delta
+        )
+      },
+
+      delta_pp:Object.fromEntries(
+        keys.map(k=>[k,delta])
+      )
+    });
+
+    return {
+      sector,
+
+      breadth:{
+        metrics:all(p),
+        vcp_ready_count:vcp,
+        active_count:active
+      },
+
+      breadth_changes:{
+        '5':history(d5,'20261127'),
+        '21':history(d21,'20261105')
+      }
+    };
+  };
+
+  const a=make('A',60,10,30,1,10);
+  const b=make('B',40,20,-10,3,12);
+  const c=make('C',0,-5,-20,0,8);
+
+  c.breadth_changes['5']
+    .prior.metrics.rs80.pct=5;
+
+  const missing=make(
+    'Missing',null,null,null,0,0
+  );
+
+  b.breadth.metrics.rs90.pct=80;
+
+  const source=[a,b,c,missing];
+
+  const context=vm.createContext({
+    $:id=>id==='sectorBreadth'?root:null,
+    el:element,
+    fmt:(x,d=0)=>Number(x).toFixed(d),
+    date:x=>x??'—',
+
+    d:{
+      date:'20261204',
+      sectors:source
+    }
+  });
+
+  vm.runInContext(
+    fs.readFileSync(
+      path.join(web,'sector-breadth-ui.js'),
+      'utf8'
+    ),
+    context
+  );
+
+  const render=()=>vm.runInContext(
+    'renderSectorBreadth(d)',
+    context
+  );
+
+  const get=k=>root.querySelector(
+    `[data-breadth-${k}]`
+  );
+
+  const select=(k,v)=>{
+    const menu=get(k);
+
+    assert(
+      menu.children.some(o=>o.value===v)
+    );
+
+    menu.value=v;
+    menu.onchange();
+
+    assert.equal(get(k).value,v);
+  };
+
+  const table=()=>root.children.find(
+    n=>n.className==='tablewrap'
+  ).children[0];
+
+  const order=()=>table().children.slice(1)
+    .map(r=>r.children[0].textContent);
+
+  const expect=(...names)=>
+    assert.deepEqual(order(),names);
+
+  render();
+
+  assert.deepEqual(
+    get('metric').children.map(o=>o.value),
+    keys
+  );
+
+  expect('B','A','C','Missing');
+
+  select('sort','current');
+  expect('A','B','C','Missing');
+
+  select('sort','d21');
+  expect('A','B','C','Missing');
+
+  select('sort','vcp');
+  expect('B','A','C','Missing');
+
+  select('sort','active');
+  expect('B','A','C','Missing');
+
+  select('sort','current');
+
+  select('metric','rs90');
+  expect('B','A','C','Missing');
+
+  assert.equal(
+    get('sort').value,'current'
+  );
+
+  for(const k of keys) {
+    select('metric',k);
+  }
+
+  select('metric','rs80');
+  select('sort','d5');
+
+  const row=name=>table().children.find(
+    r=>r.children[0].textContent===name
+  );
+
+  assert.equal(
+    row('A').children[1].textContent,
+    '60.00%'
+  );
+
+  assert.equal(
+    row('A').children[3].textContent,
+    '+10.00%p'
+  );
+
+  assert.equal(
+    row('B').children[5].className,
+    'down'
+  );
+
+  assert.equal(
+    row('C').children[1].textContent,
+    '0.00%'
+  );
+
+  assert.equal(
+    row('Missing').children[1].textContent,
+    '—'
+  );
+
+  assert.equal(
+    row('Missing').children[3].textContent,
+    '—'
+  );
+
+  assert.equal(
+    row('C').children[9].textContent,
+    '0'
+  );
+
+  assert.deepEqual(
+    source.map(g=>g.sector),
+    ['A','B','C','Missing']
+  );
+
+  b.breadth_changes['5'].delta_pp.rs80=10;
+
+  render();
+  expect('A','B','C','Missing');
+
+  context.d={sectors:[]};
+  render();
+
+  assert.equal(
+    root.textContent,
+    '업종 확산도 데이터 없음'
+  );
+
+  context.d={
+    sectors:[{sector:'legacy'}]
+  };
+
+  render();
+
+  assert.equal(
+    root.textContent,
+    '업종 확산도 데이터 없음'
+  );
+
+  console.log(
+    'Sector breadth UI regression: PASS'
+  );
+})();
