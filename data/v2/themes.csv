@@ -1,0 +1,11 @@
+theme_id,theme_name,code,market,name,role,source_type,source_url,evidence,reviewed_on
+HBM,HBM,000660,KOSPI,SK하이닉스,product,official,https://product.skhynix.com/products/dram/hbm.go?trk=test,HBM 생산,2026-12-07
+HBM,HBM,005930,KOSPI,삼성전자,product,official,https://semiconductor.samsung.com/kr/dram/hbm/,HBM 생산,2026-12-07
+HBM,HBM,042700,KOSPI,한미반도체,equipment,filing,https://kind.krx.co.kr/external/2026/03/05/001299/20260305002994/00591.htm,HBM TC 본더,2026-12-07
+HBM,HBM,089030,KOSDAQ,테크윙,equipment,filing,https://kind.krx.co.kr/external/2026/06/18/000564/20260618000954/70050.htm,HBM 검사장비 Cube Prober,2026-12-07
+HBM,HBM,039440,KOSDAQ,에스티아이,equipment,news,https://www.edaily.co.kr/News/Read?mediaCodeNo=257&newsId=01715446635704040,HBM용 리플로우 장비 수주,2026-12-07
+POWER_GRID,전력기기,267260,KOSPI,HD현대일렉트릭,product,official,https://www.hd-hyundaielectric.com/elect/ko/product/product1.jsp,초고압 변압기,2026-12-07
+POWER_GRID,전력기기,298040,KOSPI,효성중공업,product,official,https://www.hyosungheavyindustries.com/kr/business/power-products/P010101,초고압 변압기,2026-12-07
+POWER_GRID,전력기기,010120,KOSPI,LS ELECTRIC,product,official,https://www.ls-electric.com/ko/product/category/AAA009,전력용 변압기,2026-12-07
+POWER_GRID,전력기기,103590,KOSPI,일진전기,product,official,https://www.iljinelectric.com/business-area/heavy-electrical/uhv-transformer?lang=ko,초고압 변압기,2026-12-07
+POWER_GRID,전력기기,062040,KOSPI,산일전기,product,official,https://www.sanil.co.kr/kr/,전력용 및 배전용 변압기,2026-12-07
