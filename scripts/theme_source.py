@@ -525,6 +525,13 @@ def probe_document(raw):
     from html.parser import HTMLParser
 
     def is_business(text):
+        # Normalize nested markup inside DART titles.
+        text = re.sub(
+            r'</?[A-Za-z][^<>]*>',
+            '',
+            text
+        )
+
         clean = re.sub(
             r'[\s\u200b\ufeff]+',
             '',
