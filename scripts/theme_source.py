@@ -803,42 +803,150 @@ def main():
         len(rows),
         flush=True
     )
+    reuse_run = os.environ.get(
+        'THEME_REUSE_RUN_ID', ''
+    ).strip()
 
-    corp_codes = parse_corp_codes(
-        client.archive('corpCode.xml')
-    )
+    if reuse_run:
 
-    wanted = set()
+        cached = ROOT / 'theme_source_output'
 
-    for r in rows:
-
-        if r['scope'] != 'ordinary':
-            continue
-
-        codes = corp_codes.get(
-            r['code'], set()
+        previous = json.loads(
+            (cached / 'summary.json').read_text(
+                encoding='utf-8'
+            )
         )
 
-        if len(codes) == 1:
-            wanted.update(codes)
+        with (cached / 'report_manifest.csv').open(
+            encoding='utf-8-sig',
+            newline=''
+        ) as f:
 
-    if not wanted:
-        raise DartError(
-            'No matched ordinary stocks'
+            manifest = list(csv.DictReader(f))
+
+        expected = {
+            r['key']: r
+            for r in rows
+        }
+
+        actual = {
+            r['key']: r
+            for r in manifest
+        }
+
+        if previous.get('market_date') != day:
+
+            raise DartError(
+                'Cached manifest date mismatch. '
+                'Run without reuse_run_id.'
+            )
+
+        if (
+            len(manifest) != len(rows)
+            or len(actual) != len(manifest)
+            or set(actual) != set(expected)
+        ):
+
+            raise DartError(
+                'Cached manifest universe mismatch'
+            )
+
+        if dict(Counter(
+            r['status'] for r in manifest
+        )) != previous.get('statuses'):
+
+            raise DartError(
+                'Cached manifest status mismatch'
+            )
+
+        for k, r in actual.items():
+
+            if any(
+                r[f] != expected[k][f]
+
+                for f in (
+                    'code',
+                    'market',
+                    'name'
+                )
+            ):
+
+                raise DartError(
+                    f'Cached stock mismatch: {k}'
+                )
+
+            if r['status'] == 'ready':
+
+                if (
+                    not re.fullmatch(
+                        r'\d{8}',
+                        r['corp_code']
+                    )
+
+                    or not re.fullmatch(
+                        r'\d{14}',
+                        r['rcept_no']
+                    )
+
+                    or not re.fullmatch(
+                        r'\d{8}',
+                        r['report_date']
+                    )
+
+                    or r['report_date'] > day
+
+                    or r['source_url'] != (
+                        VIEWER + r['rcept_no']
+                    )
+                ):
+
+                    raise DartError(
+                        f'Invalid cached report: {k}'
+                    )
+
+        print(
+            'DART manifest reused:',
+            reuse_run,
+            len(manifest),
+            flush=True
         )
 
-    reports = collect_reports(
-        client,
-        wanted,
-        day
-    )
+    else:
 
-    manifest = build_manifest(
-        rows,
-        corp_codes,
-        reports
-    )
+        corp_codes = parse_corp_codes(
+            client.archive('corpCode.xml')
+        )
 
+        wanted = set()
+
+        for r in rows:
+
+            if r['scope'] != 'ordinary':
+                continue
+
+            codes = corp_codes.get(
+                r['code'], set()
+            )
+
+            if len(codes) == 1:
+                wanted.update(codes)
+
+        if not wanted:
+            raise DartError(
+                'No matched ordinary stocks'
+            )
+
+        reports = collect_reports(
+            client,
+            wanted,
+            day
+        )
+
+        manifest = build_manifest(
+            rows,
+            corp_codes,
+            reports
+        )
     seed = load_theme_mapping(
         DATA / 'themes.csv'
     )
