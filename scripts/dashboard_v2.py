@@ -16,6 +16,7 @@ from vcp_v2 import detect_vcp_v2
 from vcp_state import classify_vcp_state, print_vcp_states
 from vcp_score import build_vcp_score
 from sector_mapping import load_sector_mapping
+from sector_periods import build_sector_periods
 ROOT=Path(__file__).resolve().parents[1]; DATA=ROOT/'data/v2'; DAYS=DATA/'days'; WEB=ROOT/'web/data'
 BASE='https://data-dbg.krx.co.kr/svc/apis/'; KST=dt.timezone(dt.timedelta(hours=9))
 MARKETS={'KOSPI':'stk','KOSDAQ':'ksq'}; COLS={'close':'TDD_CLSPRC','open':'TDD_OPNPRC','high':'TDD_HGPRC','low':'TDD_LWPRC','volume':'ACC_TRDVOL','value':'ACC_TRDVAL','cap':'MKTCAP','shares':'LIST_SHRS','change':'CMPPREVDD_PRC','pct':'FLUC_RT'}
@@ -956,6 +957,24 @@ def build():
     groups=[]
     for sec in sorted(set(s['sector'] for s in stocks)-{'미분류'}):
         rr=[s['rs'] for s in stocks if s['sector']==sec and s['rs'] is not None];groups.append({'sector':sec,'count':len(rr),'mean_rs':nullable(np.mean(rr)) if rr else None,'rs90':sum(x>=90 for x in rr)})
+    sector_periods = build_sector_periods(stocks)
+
+    for group in groups:
+        group.update(
+            sector_periods[group['sector']]
+        )
+
+    for p in ('1m', '3m', '6m', '12m'):
+        print(
+            'Sector period RS:', p,
+            'ranked=',
+            sum(
+                g['periods'][p]['rs'] is not None
+                for g in groups
+            ),
+            flush=True
+        )
+
     groups.sort(key=lambda x:x['mean_rs'] or -1,reverse=True)
     hst=[{'date':d,'fear':nullable(fear.loc[d],1),'kospi':nullable(idx.loc[d])} for d in dates]
     now=dt.datetime.now(KST);today=now.strftime('%Y%m%d');age=(now.date()-end).days
