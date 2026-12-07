@@ -312,3 +312,284 @@ assert.equal(
 console.log(
   'VCP UI logic: PASS (11 assertions)'
 );
+// STEP 8-C/D: Sector UI regression tests.
+(function regression() {
+  const sectorSource = html.match(
+    /\bfunction renderSector\(\)\s*\{[\s\S]*?(?=\bfunction canvas\()/g
+  );
+
+  assert.equal(
+    sectorSource?.length, 1,
+    'Expected exactly one renderSector block'
+  );
+
+  function element(tag, text, className) {
+    return {
+      tag,
+      textContent: text ?? '',
+      className: className ?? '',
+      value: '',
+      children: [],
+      attrs: {},
+
+      append(...nodes) {
+        this.children.push(...nodes);
+      },
+
+      replaceChildren(...nodes) {
+        this.children = nodes;
+        this.textContent = '';
+      },
+
+      setAttribute(key, value) {
+        this.attrs[key] = value;
+      },
+
+      querySelector(selector) {
+        const key = selector.slice(1, -1);
+        return this.children.find(
+          node => Object.hasOwn(node.attrs, key)
+        ) ?? null;
+      }
+    };
+  }
+
+  const root = element('div');
+  const periods = ['1m','3m','6m','12m'];
+
+  const make = (
+    sector, rs, d5, d21, share, ratio, flow
+  ) => ({
+    sector,
+    active_count: 10,
+    mean_rs: 60,
+    rs90: 2,
+
+    periods: Object.fromEntries(
+      periods.map((p,i) => [p, {
+        rs: rs[i],
+        return_pct: i+1,
+        count: 10,
+        coverage_pct: 100,
+        mean_stock_rs: rs[i]
+      }])
+    ),
+
+    rotation: {
+      '5': {
+        date: '20261201',
+        delta: Object.fromEntries(
+          periods.map((p,i) => [p,d5[i]])
+        )
+      },
+      '21': {
+        date: '20261109',
+        delta: Object.fromEntries(
+          periods.map((p,i) => [p,d21[i]])
+        )
+      }
+    },
+
+    turnover: {
+      today: {
+        value_eok: 100,
+        share_pct: share
+      },
+      recent5: {
+        value_eok: 120,
+        share_pct: 5
+      },
+      prior20: {
+        value_eok: 60,
+        share_pct: 3
+      },
+      ratio_5_20: ratio,
+      share_delta_pp: flow
+    }
+  });
+
+  const a = make(
+    'A',[90,20,40,30],
+    [1,9,1,1],[8,1,1,1],10,2,-1
+  );
+
+  const b = make(
+    'B',[20,90,30,80],
+    [8,1,2,2],[1,9,2,2],20,1,5
+  );
+
+  const c = make(
+    'C',[50,40,95,20],
+    [3,4,3,3],[4,4,3,3],5,3,2
+  );
+
+  const missing = {
+    sector: 'Missing',
+    active_count: 0,
+    periods: {},
+    rotation: {},
+    turnover: {}
+  };
+
+  const original = [a,b,c,missing];
+
+  const context = vm.createContext({
+    $: id => {
+      assert.equal(id,'sector');
+      return root;
+    },
+    el: element,
+    data: {sectors:original},
+    fmt: (x,d=0) =>
+      x==null ? '—' : Number(x).toFixed(d),
+    pct: x => x==null ? '—' : `${x}%`,
+    date: x => x ?? '—'
+  });
+
+  new vm.Script(
+    sectorSource[0],
+    {filename:'renderSector regression'}
+  ).runInContext(context);
+
+  const render = () =>
+    vm.runInContext('renderSector()',context);
+
+  const get = attr =>
+    root.querySelector(`[data-sector-${attr}]`);
+
+  const select = (attr,value) => {
+    const menu = get(attr);
+    assert(menu.children.some(
+      o => o.value===value
+    ));
+    menu.value = value;
+    menu.onchange();
+    assert.equal(get(attr).value,value);
+  };
+
+  const table = () =>
+    root.children.find(
+      n => n.className==='tablewrap'
+    ).children[0];
+
+  const order = () =>
+    table().children.slice(1).map(
+      row => row.children[0].textContent
+    );
+
+  const expectOrder = (...names) =>
+    assert.deepEqual(
+      order(),names.concat('Missing')
+    );
+
+  render();
+
+  assert.deepEqual(
+    get('period').children.map(o=>o.value),
+    periods
+  );
+
+  assert.deepEqual(
+    get('sort').children.map(o=>o.value),
+    ['rs','d5','d21','share','ratio','flow']
+  );
+
+  expectOrder('A','C','B');
+
+  select('period','3m');
+  expectOrder('B','C','A');
+
+  select('period','6m');
+  expectOrder('C','A','B');
+
+  select('period','12m');
+  expectOrder('B','A','C');
+
+  select('period','1m');
+
+  select('sort','d5');
+  expectOrder('B','C','A');
+
+  select('period','3m');
+  assert.equal(get('sort').value,'d5');
+  expectOrder('A','C','B');
+
+  select('sort','d21');
+  assert.equal(get('period').value,'3m');
+  expectOrder('B','C','A');
+
+  select('period','1m');
+  expectOrder('A','C','B');
+
+  select('sort','share');
+  expectOrder('B','A','C');
+
+  select('sort','ratio');
+  expectOrder('C','A','B');
+
+  select('sort','flow');
+  expectOrder('B','C','A');
+
+  const headers = table().children[0]
+    .children.map(n=>n.textContent);
+
+  const aRow = table().children.find(
+    n => n.children[0].textContent==='A'
+  );
+
+  const cell = key =>
+    aRow.children[headers.indexOf(key)];
+
+  assert.equal(
+    cell('RS Δ1W').textContent,'+1'
+  );
+
+  assert.equal(
+    cell('RS Δ1M').textContent,'+8'
+  );
+
+  assert.equal(
+    cell('당일 비중').textContent,'10%'
+  );
+
+  assert.equal(
+    cell('거래대금 배수').textContent,'2.00배'
+  );
+
+  assert.equal(
+    cell('비중 변화(%p)').textContent,'-1.00%p'
+  );
+
+  assert.equal(
+    cell('비중 변화(%p)').className,'down'
+  );
+
+  assert.deepEqual(
+    original.map(x=>x.sector),
+    ['A','B','C','Missing']
+  );
+
+  // Equal primary metrics:
+  // selected period RS is the tiebreaker.
+  a.turnover.ratio_5_20 =
+    b.turnover.ratio_5_20 = 4;
+
+  select('sort','ratio');
+  expectOrder('A','B','C');
+
+  select('period','3m');
+  expectOrder('B','A','C');
+
+  context.data = {sectors:[]};
+  render();
+
+  assert.equal(
+    root.textContent,'산업분류 데이터 없음'
+  );
+
+  console.log(
+    'Sector UI regression: PASS ' +
+    '(periods, six sort modes, state, ' +
+    'metrics, nulls, ties, empty data)'
+  );
+})();
