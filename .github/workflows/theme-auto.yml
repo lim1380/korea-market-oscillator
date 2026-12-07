@@ -1,0 +1,165 @@
+name: Theme Auto Classification
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: '검증된 Theme Source Discovery Run ID'
+        required: true
+        default: '47756793287'
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: theme-auto-classification
+  cancel-in-progress: false
+
+jobs:
+
+  pilot:
+    name: Verify real business document extraction
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run existing theme tests
+        run: |
+          python -m unittest discover \
+            -s scripts \
+            -p 'test_theme*.py' \
+            -v
+
+      - name: Run automatic classification tests
+        run: |
+          python scripts/theme_auto.py selftest
+
+      - name: Restore verified source manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-source-discovery
+          path: theme_source_output/
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run_id }}
+
+      - name: Verify actual DART business extraction
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+        run: |
+          python scripts/theme_auto.py pilot
+
+  classify:
+    name: Classify stock group ${{ matrix.shard }}
+    needs: pilot
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Restore verified source manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-source-discovery
+          path: theme_source_output/
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run_id }}
+
+      - name: Analyze company reports
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+        run: |
+          python scripts/theme_auto.py shard \
+            --shard ${{ matrix.shard }}
+
+      - name: Save classification shard
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: theme-shard-${{ matrix.shard }}
+          path: theme_shard/
+          retention-days: 14
+          if-no-files-found: warn
+
+  merge:
+    name: Merge and validate full theme database
+    needs: [pilot, classify]
+    if: ${{ always() && needs.pilot.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Restore verified source manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-source-discovery
+          path: theme_source_output/
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run_id }}
+
+      - name: Download classification shards
+        uses: actions/download-artifact@v4
+        with:
+          pattern: theme-shard-*
+          path: theme_shards/
+
+      - name: Merge and validate results
+        run: |
+          python scripts/theme_auto.py merge
+
+      - name: Show classification summary
+        if: always()
+        run: |
+          if [ -f theme_auto_output/summary.json ]; then
+
+            cat theme_auto_output/summary.json
+
+            echo "## Theme auto classification" \
+              >> "$GITHUB_STEP_SUMMARY"
+
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"
+
+            cat theme_auto_output/summary.json \
+              >> "$GITHUB_STEP_SUMMARY"
+
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload full theme classification
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: theme-auto-results
+          path: theme_auto_output/
+          retention-days: 30
+          if-no-files-found: warn
