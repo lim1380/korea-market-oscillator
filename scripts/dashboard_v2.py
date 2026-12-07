@@ -18,6 +18,10 @@ from vcp_score import build_vcp_score
 from sector_mapping import load_sector_mapping
 from sector_periods import build_sector_periods
 from sector_rotation import build_sector_rotation
+from sector_breadth import (
+    build_breadth_flags,
+    build_sector_breadth
+)
 ROOT=Path(__file__).resolve().parents[1]; DATA=ROOT/'data/v2'; DAYS=DATA/'days'; WEB=ROOT/'web/data'
 BASE='https://data-dbg.krx.co.kr/svc/apis/'; KST=dt.timezone(dt.timedelta(hours=9))
 MARKETS={'KOSPI':'stk','KOSDAQ':'ksq'}; COLS={'close':'TDD_CLSPRC','open':'TDD_OPNPRC','high':'TDD_HGPRC','low':'TDD_LWPRC','volume':'ACC_TRDVOL','value':'ACC_TRDVAL','cap':'MKTCAP','shares':'LIST_SHRS','change':'CMPPREVDD_PRC','pct':'FLUC_RT'}
@@ -1033,7 +1037,50 @@ def build():
         ),
         flush=True
     )
+    # STEP 8-E-1: Sector breadth.
+    breadth_flags = build_breadth_flags(
+        stocks,
+        adj,
+        unknown
+    )
 
+    for s in stocks:
+        s['breadth_flags'] = breadth_flags[s['key']]
+
+    sector_breadth = build_sector_breadth(stocks)
+
+    for group in groups:
+        group['breadth'] = sector_breadth[
+            group['sector']
+        ]
+
+    print(
+        'Sector breadth:',
+        len(sector_breadth),
+        'groups',
+        flush=True
+    )
+
+    for metric in (
+        'price_high_52w',
+        'rs_line_high_52w',
+        'rs90',
+        'rs80',
+        'above_ma50',
+        'above_ma200'
+    ):
+        print(
+            'Sector breadth coverage:',
+            metric,
+            sum(
+                g['breadth']['metrics'][metric]['pct']
+                is not None
+                for g in groups
+            ),
+            '/',
+            len(groups),
+            flush=True
+        )
     groups.sort(key=lambda x:x['mean_rs'] or -1,reverse=True)
     hst=[{'date':d,'fear':nullable(fear.loc[d],1),'kospi':nullable(idx.loc[d])} for d in dates]
     now=dt.datetime.now(KST);today=now.strftime('%Y%m%d');age=(now.date()-end).days
