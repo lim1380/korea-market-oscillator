@@ -1,0 +1,75 @@
+name: Theme Source Discovery
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: theme-source-discovery
+  cancel-in-progress: false
+
+jobs:
+  discover-theme-sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run offline theme tests
+        run: |
+          python -m unittest discover \
+            -s scripts \
+            -p 'test_theme*.py' \
+            -v
+
+      - name: Check OpenDART credential
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+        run: |
+          if [ -z "$DART_API_KEY" ]; then
+            echo "::error::DART_API_KEY is missing"
+            exit 1
+          fi
+
+      - name: Discover reports for full KRX universe
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+        run: |
+          python scripts/theme_source.py
+
+      - name: Show discovery summary
+        if: always()
+        run: |
+          if [ -f theme_source_output/summary.json ]; then
+            cat theme_source_output/summary.json
+
+            echo "## Theme source discovery" \
+              >> "$GITHUB_STEP_SUMMARY"
+
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"
+
+            cat theme_source_output/summary.json \
+              >> "$GITHUB_STEP_SUMMARY"
+
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload source discovery artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: theme-source-discovery
+          path: theme_source_output/
+          retention-days: 14
+          if-no-files-found: ignore
