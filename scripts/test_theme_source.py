@@ -258,6 +258,96 @@ class ThemeSourceTests(unittest.TestCase):
             result['business_heading']
         )
 
+class DartDocumentEncodingTests(unittest.TestCase):
 
+    def test_cp949_document(self):
+
+        xml = (
+            '<?xml version="1.0" '
+            'encoding="EUC-KR"?>'
+            '<DOCUMENT>'
+            '<TITLE>II. 사업의 내용</TITLE>'
+            '</DOCUMENT>'
+        )
+
+        result = probe_document(
+            archive(
+                'report.xml',
+                xml.encode('cp949')
+            )
+        )
+
+        self.assertTrue(
+            result['business_heading']
+        )
+
+        self.assertEqual(
+            result['strict_xml_files'], 1
+        )
+
+    def test_conflicting_encoding(self):
+
+        xml = (
+            '<?xml version="1.0" '
+            'encoding="EUC-KR"?>'
+            '<DOCUMENT>'
+            '<TITLE>II. 사업의 내용</TITLE>'
+            '</DOCUMENT>'
+        )
+
+        result = probe_document(
+            archive(
+                'report.xml',
+                xml.encode('utf-8')
+            )
+        )
+
+        self.assertTrue(
+            result['business_heading']
+        )
+
+        self.assertEqual(
+            result['strict_xml_files'], 1
+        )
+
+    def test_nonstandard_xml(self):
+
+        xml = '''
+        <DOCUMENT>
+          <P>A & B</P>
+          <TITLE>
+            II. <SPAN>사업의 내용</SPAN>
+          </TITLE>
+        </DOCUMENT>
+        '''
+
+        result = probe_document(
+            archive('report.xml', xml)
+        )
+
+        self.assertTrue(
+            result['business_heading']
+        )
+
+        self.assertEqual(
+            result['fallback_files'], 1
+        )
+
+    def test_no_business_heading(self):
+
+        xml = '''
+        <DOCUMENT>
+          <TITLE>감사보고서</TITLE>
+          <P>사업의 내용</P>
+        </DOCUMENT>
+        '''
+
+        result = probe_document(
+            archive('report.xml', xml)
+        )
+
+        self.assertFalse(
+            result['business_heading']
+        )
 if __name__ == '__main__':
     unittest.main()
