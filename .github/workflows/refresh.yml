@@ -109,13 +109,19 @@ jobs:
             echo "Previous successful run: $previous_id"
 
             if gh run download "$previous_id" --repo "$GITHUB_REPOSITORY" --name "dashboard-state-$previous_attempt" --dir "$cache_dir" &&
-               [[ -s "$cache_dir/fingerprint.txt" && -s "$cache_dir/dashboard.json" && -s "$cache_dir/dashboard.sha256" ]] &&
+               [[ -s "$cache_dir/fingerprint.txt" && -s "$cache_dir/dashboard.json" && -s "$cache_dir/dashboard.sha256" && -s "$cache_dir/charts.tar.gz" ]] &&
                [[ "$(cat "$cache_dir/fingerprint.txt")" == "$current" ]] &&
                (cd "$cache_dir" && sha256sum --check dashboard.sha256); then
 
               mkdir -p web/data
-              cp "$cache_dir/dashboard.json" web/data/dashboard.json
-              skip_build=true
+
+              if tar -xzf "$cache_dir/charts.tar.gz" -C web/data &&
+                 cp "$cache_dir/dashboard.json" web/data/dashboard.json; then
+                skip_build=true
+              else
+                echo "Cache restoration failed: full build required"
+                skip_build=false
+              fi
             fi
           fi
 
@@ -290,7 +296,10 @@ jobs:
           fi
 
           cp web/data/dashboard.json "$state_dir/dashboard.json"
-          (cd "$state_dir" && sha256sum dashboard.json > dashboard.sha256)
+
+          tar -czf "$state_dir/charts.tar.gz" -C web/data charts
+
+          (cd "$state_dir" && sha256sum dashboard.json charts.tar.gz > dashboard.sha256)
 
           echo "Validated dashboard state prepared"
 
