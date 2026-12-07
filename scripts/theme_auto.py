@@ -401,19 +401,30 @@ def analyze(client,r):
                 core_chars=len(core),
                 candidates=classify(full,core)
             )
-
     except Exception as e:
+        from theme_source import DartError
+
         record.update(
             status='document_error',
             error_type=type(e).__name__
         )
 
-        if re.fullmatch(
-            r'DART (?:API status|ZIP response status|HTTP) [0-9]+',
-            str(e)
-        ):
-            record['error_code']=str(e)
+        if isinstance(e, DartError):
+            message = str(e)
 
+            if re.fullmatch(
+                r'DART [A-Za-z0-9_ :.-]+',
+                message
+            ):
+                record['error_code'] = message
+
+        print(
+            'Document analysis error:',
+            r['key'],
+            record.get('error_code'),
+            record['error_type'],
+            flush=True
+        )
     return record
 
 
@@ -436,32 +447,92 @@ def run(mode,shard=0):
     client=DartClient(
         os.environ.get('DART_API_KEY','')
     )
-
     if mode=='pilot':
 
-        selected=[
+        selected = [
             r for r in rows
             if r['key'] in PILOT_KEYS
         ]
 
-        results=[
-            analyze(client,r)
-            for r in selected
-        ]
+        if len(selected) != 5:
+            raise RuntimeError(
+                'Pilot manifest incomplete'
+            )
+
+        # Check basic OpenDART connectivity
+        # before downloading large documents.
+
+        check = selected[0]
 
         print(
-            json.dumps(
-                results,
-                ensure_ascii=False
-            ),
+            'DART connectivity preflight:',
+            check['key'],
             flush=True
         )
 
+        response = client.json(
+            'list.json',
+            corp_code=check['corp_code'],
+            bgn_de=check['report_date'],
+            end_de=check['report_date'],
+            page_count=10
+        )
+
+        print(
+            'DART connectivity:',
+            response.get('status'),
+            flush=True
+        )
+
+        results = []
+        consecutive_transport_errors = 0
+
+        for r in selected:
+
+            print(
+                'Pilot starting:',
+                r['key'],
+                r['name'],
+                r['rcept_no'],
+                flush=True
+            )
+
+            result = analyze(client, r)
+            results.append(result)
+
+            print(
+                'Pilot result:',
+                json.dumps(
+                    result,
+                    ensure_ascii=False
+                ),
+                flush=True
+            )
+
+            error = result.get(
+                'error_code', ''
+            )
+
+            if error.startswith(
+                'DART transport exhausted:'
+            ):
+                consecutive_transport_errors += 1
+            else:
+                consecutive_transport_errors = 0
+
+            if consecutive_transport_errors >= 2:
+                raise RuntimeError(
+                    'Pilot stopped: repeated DART '
+                    'transport failures. '
+                    'Inspect retry diagnostics.'
+                )
+
         if (
-            len(results)!=5
+            len(results) != 5
             or any(
-                r['status']!='analyzed'
-                or r['core_chars']<100
+                r['status'] != 'analyzed'
+                or r['core_chars'] < 100
+
                 for r in results
             )
         ):
@@ -474,6 +545,7 @@ def run(mode,shard=0):
             'Theme classification pilot: PASS',
             flush=True
         )
+
         return
 
     out=Path('theme_shard')
