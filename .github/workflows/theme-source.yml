@@ -2,9 +2,16 @@ name: Theme Source Discovery
 
 on:
   workflow_dispatch:
+    inputs:
+      reuse_run_id:
+        description: '기존 공시 목록 Run ID (공란이면 전체 재수집)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: theme-source-discovery
@@ -42,9 +49,19 @@ jobs:
             exit 1
           fi
 
+      - name: Restore previous report manifest
+        if: ${{ inputs.reuse_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-source-discovery
+          path: theme_source_output/
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.reuse_run_id }}
+
       - name: Discover reports for full KRX universe
         env:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          THEME_REUSE_RUN_ID: ${{ inputs.reuse_run_id }}
         run: |
           python scripts/theme_source.py
 
