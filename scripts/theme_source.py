@@ -1,0 +1,770 @@
+import csv
+import gzip
+import io
+import json
+import os
+import re
+import time
+import zipfile
+import urllib.request
+import urllib.parse
+import urllib.error
+import xml.etree.ElementTree as ET
+
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from theme_mapping import load_theme_mapping
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / 'data/v2'
+
+BASE = 'https://opendart.fss.or.kr/api/'
+VIEWER = 'https://dart.fss.or.kr/dsaf001/main.do?rcpNo='
+
+MAX_REQUESTS = 1200
+MAX_BYTES = 96 * 1024 * 1024
+
+PILOT_KEYS = (
+    'KOSPI:005930',
+    'KOSPI:000660',
+    'KOSPI:034020',
+    'KOSDAQ:192250',
+    'KOSDAQ:141080'
+)
+
+
+class DartError(RuntimeError):
+    pass
+
+
+class DartClient:
+
+    def __init__(self, key):
+        self.key = key.strip()
+        self.calls = 0
+
+        if not self.key:
+            raise DartError(
+                'DART_API_KEY is missing'
+            )
+
+    def fetch(self, endpoint, **params):
+        query = urllib.parse.urlencode({
+            'crtfc_key': self.key,
+            **params
+        })
+
+        url = BASE + endpoint + '?' + query
+
+        for attempt in range(3):
+
+            if self.calls >= MAX_REQUESTS:
+                raise DartError(
+                    'DART request budget exceeded'
+                )
+
+            self.calls += 1
+
+            time.sleep(0.2)
+
+            try:
+                with urllib.request.urlopen(
+                    url,
+                    timeout=45
+                ) as response:
+
+                    raw = response.read(
+                        MAX_BYTES + 1
+                    )
+
+                if len(raw) > MAX_BYTES:
+                    raise DartError(
+                        'DART response too large'
+                    )
+
+                return raw
+
+            except urllib.error.HTTPError as e:
+
+                if e.code != 429 and e.code < 500:
+                    raise DartError(
+                        f'DART HTTP {e.code}'
+                    ) from None
+
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                OSError
+            ):
+                pass
+
+            time.sleep(2 ** attempt)
+
+        raise DartError(
+            'DART network retry exhausted'
+        )
+
+    def json(self, endpoint, **params):
+        raw = self.fetch(endpoint, **params)
+
+        try:
+            data = json.loads(raw)
+
+        except (ValueError, UnicodeError):
+            raise DartError(
+                'Invalid DART JSON response'
+            ) from None
+
+        status = str(data.get('status', ''))
+
+        if status not in ('000', '013'):
+            raise DartError(
+                f'DART API status {status}'
+            )
+
+        return data
+
+    def archive(self, endpoint, **params):
+        raw = self.fetch(endpoint, **params)
+
+        if not zipfile.is_zipfile(io.BytesIO(raw)):
+
+            try:
+                status = ET.fromstring(raw).findtext(
+                    'status'
+                ) or 'unknown'
+
+            except ET.ParseError:
+                status = 'unknown'
+
+            raise DartError(
+                f'DART ZIP response status {status}'
+            )
+
+        return raw
+
+
+def read_universe(data=DATA):
+
+    meta = json.loads(
+        (data / 'metadata.json').read_text(
+            encoding='utf-8'
+        )
+    )
+
+    day = meta['date']
+
+    if not re.fullmatch(r'\d{8}', day):
+        raise ValueError(
+            'Invalid metadata date'
+        )
+
+    path = data / 'days' / f'{day}.csv.gz'
+
+    with gzip.open(
+        path,
+        'rt',
+        encoding='utf-8-sig',
+        newline=''
+    ) as f:
+
+        rows = list(csv.DictReader(f))
+
+    if not rows:
+        raise ValueError(
+            'Empty KRX universe'
+        )
+
+    seen = set()
+
+    for r in rows:
+        key = r['key']
+
+        if key in seen:
+            raise ValueError(
+                f'Duplicate KRX key: {key}'
+            )
+
+        seen.add(key)
+
+        if key != f"{r['market']}:{r['code']}":
+            raise ValueError(
+                f'KRX key mismatch: {key}'
+            )
+
+        info = meta['items'].get(key, {})
+
+        name = r['name']
+        kind = info.get('kind', '')
+        group = info.get('group', '').upper()
+
+        excluded = (
+            '스팩' in name
+            or '기업인수목적' in name
+            or 'SPAC' in name.upper()
+            or '리츠' in name
+            or any(
+                x in group
+                for x in ('ETF', 'ETN', 'REIT')
+            )
+        )
+
+        if excluded or (
+            kind and '보통' not in kind
+        ):
+            scope = 'excluded'
+
+        elif not kind:
+            scope = 'metadata_missing'
+
+        else:
+            scope = 'ordinary'
+
+        r['scope'] = scope
+
+    return day, rows
+
+
+def parse_corp_codes(raw):
+    by_stock = defaultdict(set)
+
+    with zipfile.ZipFile(
+        io.BytesIO(raw)
+    ) as z:
+
+        candidates = [
+            x for x in z.infolist()
+
+            if x.filename.upper().endswith(
+                'CORPCODE.XML'
+            )
+        ]
+
+        if len(candidates) != 1:
+            raise ValueError(
+                'CORPCODE.XML missing or ambiguous'
+            )
+
+        item = candidates[0]
+
+        if item.file_size > MAX_BYTES:
+            raise ValueError(
+                'Corporate XML too large'
+            )
+
+        root = ET.fromstring(
+            z.read(item)
+        )
+
+        for node in root.findall('list'):
+
+            stock = (
+                node.findtext('stock_code')
+                or ''
+            ).strip()
+
+            corp = (
+                node.findtext('corp_code')
+                or ''
+            ).strip()
+
+            if (
+                re.fullmatch(
+                    r'[0-9A-Z]{6}', stock
+                )
+                and re.fullmatch(
+                    r'\d{8}', corp
+                )
+            ):
+                by_stock[stock].add(corp)
+
+    if not by_stock:
+        raise ValueError(
+            'No listed corporate codes'
+        )
+
+    return by_stock
+
+
+def date_windows(day, days=550):
+
+    end = datetime.strptime(
+        day, '%Y%m%d'
+    ).date()
+
+    start = end - timedelta(
+        days=days-1
+    )
+
+    while start <= end:
+
+        stop = min(
+            start + timedelta(days=59),
+            end
+        )
+
+        yield (
+            start.strftime('%Y%m%d'),
+            stop.strftime('%Y%m%d')
+        )
+
+        start = stop + timedelta(days=1)
+
+
+def report_rank(r, day):
+
+    name = r.get('report_nm', '')
+    receipt = r.get('rcept_no', '')
+    filed = r.get('rcept_dt', '')
+
+    if not re.fullmatch(
+        r'\d{14}', receipt
+    ):
+        return None
+
+    if (
+        not re.fullmatch(r'\d{8}', filed)
+        or filed > day
+    ):
+        return None
+
+    if (
+        '첨부정정' in name
+        or '첨부추가' in name
+        or '철회' in name
+        or '철' in (r.get('rm') or '')
+    ):
+        return None
+
+    match = re.search(
+        r'(사업|반기|분기)보고서\s*'
+        r'\(\s*(\d{4})\.(\d{2})',
+        name
+    )
+
+    if not match:
+        return None
+
+    year = int(match.group(2))
+    month = int(match.group(3))
+
+    if not 1 <= month <= 12:
+        return None
+
+    if year * 100 + month > int(day[:6]):
+        return None
+
+    return (
+        year,
+        month,
+        filed,
+        receipt
+    )
+
+
+def collect_reports(client, wanted, day):
+
+    best = {}
+    ranks = {}
+
+    for start, end in date_windows(day):
+
+        page = 1
+        seen_pages = set()
+
+        while True:
+
+            data = client.json(
+                'list.json',
+                bgn_de=start,
+                end_de=end,
+                pblntf_ty='A',
+                last_reprt_at='N',
+                sort='date',
+                sort_mth='desc',
+                page_no=page,
+                page_count=100
+            )
+
+            if data['status'] == '013':
+
+                if page != 1:
+                    raise DartError(
+                        'Unexpected empty DART page'
+                    )
+
+                break
+
+            reports = data.get('list', [])
+
+            signature = tuple(
+                r.get('rcept_no', '')
+                for r in reports
+            )
+
+            if (
+                not reports
+                or signature in seen_pages
+            ):
+                raise DartError(
+                    'Invalid DART pagination'
+                )
+
+            seen_pages.add(signature)
+
+            for r in reports:
+
+                corp = r.get('corp_code')
+
+                if corp not in wanted:
+                    continue
+
+                rank = report_rank(r, day)
+
+                if rank is None:
+                    continue
+
+                if (
+                    corp not in ranks
+                    or rank > ranks[corp]
+                ):
+                    ranks[corp] = rank
+                    best[corp] = r
+
+            total = int(data['total_page'])
+
+            if total < page:
+                raise DartError(
+                    'Invalid DART total pages'
+                )
+
+            if page >= total:
+                break
+
+            page += 1
+
+        print(
+            'DART report window:',
+            start,
+            end,
+            'matched reports=',
+            len(best),
+            'requests=',
+            client.calls,
+            flush=True
+        )
+
+    return best
+
+
+def build_manifest(
+    rows, corp_codes, reports
+):
+    result = []
+
+    for r in rows:
+
+        code = r['code']
+        candidates = corp_codes.get(
+            code, set()
+        )
+
+        corp = (
+            next(iter(candidates))
+            if len(candidates) == 1
+            else ''
+        )
+
+        status = r['scope']
+        report = {}
+
+        if status == 'ordinary':
+
+            if len(candidates) > 1:
+                status = 'ambiguous_corp'
+
+            elif not corp:
+                status = 'no_corp_code'
+
+            elif corp not in reports:
+                status = 'no_periodic_report'
+
+            else:
+                status = 'ready'
+                report = reports[corp]
+
+        receipt = report.get(
+            'rcept_no', ''
+        )
+
+        result.append({
+            'key': r['key'],
+            'code': code,
+            'market': r['market'],
+            'name': r['name'],
+            'corp_code': corp,
+            'status': status,
+            'report_name': report.get(
+                'report_nm', ''
+            ),
+            'report_date': report.get(
+                'rcept_dt', ''
+            ),
+            'rcept_no': receipt,
+            'source_url': (
+                VIEWER + receipt
+                if receipt else ''
+            )
+        })
+
+    return result
+
+
+def probe_document(raw):
+
+    parsed = 0
+    business = False
+
+    with zipfile.ZipFile(
+        io.BytesIO(raw)
+    ) as z:
+
+        files = [
+            x for x in z.infolist()
+
+            if x.filename.lower().endswith(
+                '.xml'
+            )
+        ]
+
+        for item in files:
+
+            if item.file_size > MAX_BYTES:
+                continue
+
+            try:
+                root = ET.fromstring(
+                    z.read(item)
+                )
+
+            except ET.ParseError:
+                continue
+
+            parsed += 1
+
+            for node in root.iter():
+
+                tag = node.tag.split(
+                    '}'
+                )[-1].upper()
+
+                if tag not in (
+                    'TITLE', 'SUBTITLE'
+                ):
+                    continue
+
+                heading = re.sub(
+                    r'\s+', '',
+                    ''.join(node.itertext())
+                )
+
+                if heading.endswith(
+                    '사업의내용'
+                ):
+                    business = True
+
+    return {
+        'parsed_xml_files': parsed,
+        'business_heading': business
+    }
+
+
+def run_pilot(client, manifest):
+
+    by_key = {
+        r['key']: r
+        for r in manifest
+    }
+
+    result = []
+
+    for key in PILOT_KEYS:
+
+        row = by_key.get(key, {})
+
+        if row.get('status') != 'ready':
+            continue
+
+        try:
+            raw = client.archive(
+                'document.xml',
+                rcept_no=row['rcept_no']
+            )
+
+            probe = probe_document(raw)
+
+            result.append({
+                'key': key,
+                'rcept_no': row['rcept_no'],
+                **probe
+            })
+
+        except Exception as e:
+
+            result.append({
+                'key': key,
+                'error_type': type(e).__name__
+            })
+
+    return result
+
+
+def main():
+
+    client = DartClient(
+        os.environ.get(
+            'DART_API_KEY', ''
+        )
+    )
+
+    day, rows = read_universe()
+
+    print(
+        'KRX universe:',
+        day,
+        len(rows),
+        flush=True
+    )
+
+    corp_codes = parse_corp_codes(
+        client.archive('corpCode.xml')
+    )
+
+    wanted = set()
+
+    for r in rows:
+
+        if r['scope'] != 'ordinary':
+            continue
+
+        codes = corp_codes.get(
+            r['code'], set()
+        )
+
+        if len(codes) == 1:
+            wanted.update(codes)
+
+    if not wanted:
+        raise DartError(
+            'No matched ordinary stocks'
+        )
+
+    reports = collect_reports(
+        client,
+        wanted,
+        day
+    )
+
+    manifest = build_manifest(
+        rows,
+        corp_codes,
+        reports
+    )
+
+    seed = load_theme_mapping(
+        DATA / 'themes.csv'
+    )
+
+    by_key = {
+        r['key']: r
+        for r in manifest
+    }
+
+    seed_ready = sum(
+        by_key.get(k, {}).get('status')
+        == 'ready'
+
+        for k in seed['by_stock']
+    )
+
+    pilot = run_pilot(
+        client, manifest
+    )
+
+    counts = Counter(
+        r['status']
+        for r in manifest
+    )
+
+    summary = {
+        'market_date': day,
+        'universe': len(manifest),
+        'statuses': dict(counts),
+        'seed_themes': len(seed['themes']),
+        'seed_unique_stocks': len(seed['by_stock']),
+        'seed_ready': seed_ready,
+        'requests': client.calls,
+        'pilot': pilot
+    }
+
+    out = ROOT / 'theme_source_output'
+    out.mkdir(exist_ok=True)
+
+    with (out / 'report_manifest.csv').open(
+        'w',
+        encoding='utf-8-sig',
+        newline=''
+    ) as f:
+
+        writer = csv.DictWriter(
+            f,
+            fieldnames=list(
+                manifest[0].keys()
+            )
+        )
+
+        writer.writeheader()
+        writer.writerows(manifest)
+
+    (out / 'summary.json').write_text(
+        json.dumps(
+            summary,
+            ensure_ascii=False,
+            indent=2
+        ),
+        encoding='utf-8'
+    )
+
+    print(
+        'Theme source summary:',
+        json.dumps(
+            summary,
+            ensure_ascii=False
+        ),
+        flush=True
+    )
+
+    if not counts.get('ready', 0):
+        raise DartError(
+            'No usable periodic reports'
+        )
+
+    if not any(
+        x.get('business_heading')
+        for x in pilot
+    ):
+        raise DartError(
+            'Business section pilot not verified'
+        )
+
+    print(
+        'Theme source discovery: PASS',
+        flush=True
+    )
+
+
+if __name__ == '__main__':
+    main()
