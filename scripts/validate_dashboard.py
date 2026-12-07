@@ -18,6 +18,7 @@ from listing_history import audit_listing_history
 from vcp_v2 import audit_vcp_v2
 from vcp_state import audit_vcp_state
 from vcp_score import audit_vcp_score
+from sector_mapping import load_sector_mapping
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/v2"
@@ -467,6 +468,50 @@ def main():
                 s['vcp_score']['total'],
                 s['vcp_state']['status']
             )
+    # Validate sector classifications.
+    sector_map = load_sector_mapping(
+        DATA / "sectors.csv",
+        d['stocks']
+    )
+
+    sector_errors = []
+
+    for s in d['stocks']:
+        expected = sector_map.get(
+            s['code'], '미분류'
+        )
+
+        if s['sector'] != expected:
+            sector_errors.append(
+                f'Sector mismatch: {s["key"]}'
+            )
+
+    errors.extend(sector_errors)
+
+    print(
+        "Sector mapping validation:",
+        "FAIL" if sector_errors else "PASS"
+    )
+
+    for market in ("KOSPI", "KOSDAQ"):
+        rows = [
+            s for s in d['stocks']
+            if s['market'] == market
+            and s['active']
+            and s['kind'].startswith('보통주')
+        ]
+
+        mapped = sum(
+            s['sector'] != '미분류'
+            for s in rows
+        )
+
+        print(
+            "Sector coverage:", market,
+            mapped, "/", len(rows),
+            f"{mapped/len(rows)*100:.2f}%"
+            if rows else "N/A"
+        )
     # GitHub Actions 검증 결과
     lines = [
         "## Dashboard validation",
