@@ -521,67 +521,225 @@ def build_manifest(
         })
 
     return result
-
-
 def probe_document(raw):
+    from html.parser import HTMLParser
+
+    def is_business(text):
+        clean = re.sub(
+            r'[\s\u200b\ufeff]+',
+            '',
+            text
+        )
+
+        return clean.rstrip(
+            '.:：'
+        ).endswith('사업의내용')
+
+    class TitleParser(HTMLParser):
+
+        def __init__(self):
+            super().__init__(
+                convert_charrefs=True
+            )
+
+            self.tag = None
+            self.parts = []
+            self.titles = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag in ('title', 'subtitle'):
+                self.finish_title()
+                self.tag = tag
+
+        def handle_data(self, data):
+            if self.tag is not None:
+                self.parts.append(data)
+
+        def handle_endtag(self, tag):
+            if tag == self.tag:
+                self.finish_title()
+
+        def finish_title(self):
+            if self.tag is not None:
+                self.titles.append(
+                    ''.join(self.parts)
+                )
+
+            self.tag = None
+            self.parts = []
+
+    def decode_document(blob):
+
+        encodings = (
+            ('utf-16', 'utf-8-sig', 'cp949')
+
+            if blob.startswith(
+                (b'\xff\xfe', b'\xfe\xff')
+            )
+
+            else (
+                'utf-8-sig',
+                'cp949',
+                'euc-kr'
+            )
+        )
+
+        for encoding in encodings:
+
+            try:
+                return (
+                    blob.decode(encoding),
+                    encoding
+                )
+
+            except UnicodeError:
+                continue
+
+        raise UnicodeError(
+            'Unsupported document encoding'
+        )
 
     parsed = 0
+    strict = 0
+    fallback = 0
     business = False
+    diagnostics = []
 
     with zipfile.ZipFile(
         io.BytesIO(raw)
     ) as z:
 
-        files = [
-            x for x in z.infolist()
+        members = z.infolist()
 
-            if x.filename.lower().endswith(
-                '.xml'
+        files = [
+            x for x in members
+
+            if not x.is_dir()
+
+            and x.filename.lower().endswith(
+                ('.xml', '.html', '.htm')
             )
         ]
 
         for item in files:
 
+            info = {
+                'file': item.filename,
+                'bytes': item.file_size
+            }
+
+            diagnostics.append(info)
+
             if item.file_size > MAX_BYTES:
+
+                info['status'] = 'too_large'
                 continue
 
             try:
-                root = ET.fromstring(
+
+                text, encoding = decode_document(
                     z.read(item)
                 )
 
-            except ET.ParseError:
+            except UnicodeError:
+
+                info['status'] = 'decode_failed'
                 continue
 
-            parsed += 1
+            info['encoding'] = encoding
 
-            for node in root.iter():
+            # Remove conflicting XML declarations.
+            text = re.sub(
+                r'^\s*<\?xml\b[^?]*\?>',
+                '',
+                text,
+                count=1,
+                flags=re.I
+            )
 
-                tag = node.tag.split(
-                    '}'
-                )[-1].upper()
+            try:
 
-                if tag not in (
-                    'TITLE', 'SUBTITLE'
-                ):
+                root = ET.fromstring(text)
+
+                titles = [
+                    ''.join(node.itertext())
+
+                    for node in root.iter()
+
+                    if node.tag.split(
+                        '}'
+                    )[-1].upper()
+
+                    in ('TITLE', 'SUBTITLE')
+                ]
+
+                strict += 1
+                parsed += 1
+
+                info['status'] = 'strict_xml'
+
+            except (ET.ParseError, ValueError) as e:
+
+                info['strict_error'] = str(e)[:150]
+
+                parser = TitleParser()
+
+                try:
+
+                    parser.feed(text)
+                    parser.close()
+
+                except (
+                    ValueError,
+                    AssertionError
+                ) as err:
+
+                    info['status'] = 'fallback_failed'
+
+                    info['fallback_error'] = (
+                        type(err).__name__
+                    )
+
                     continue
 
-                heading = re.sub(
-                    r'\s+', '',
-                    ''.join(node.itertext())
+                titles = parser.titles
+
+                if not titles:
+
+                    info['status'] = 'no_title_tags'
+                    continue
+
+                fallback += 1
+                parsed += 1
+
+                info['status'] = (
+                    'html_title_fallback'
                 )
 
-                if heading.endswith(
-                    '사업의내용'
-                ):
-                    business = True
+            found = any(
+                is_business(t)
+                for t in titles
+            )
+
+            info['title_count'] = len(titles)
+
+            info['business_heading'] = found
+
+            business = business or found
 
     return {
         'parsed_xml_files': parsed,
-        'business_heading': business
+        'strict_xml_files': strict,
+        'fallback_files': fallback,
+        'business_heading': business,
+
+        'archive_members': [
+            x.filename
+            for x in members[:20]
+        ],
+
+        'diagnostics': diagnostics[:20]
     }
-
-
 def run_pilot(client, manifest):
 
     by_key = {
