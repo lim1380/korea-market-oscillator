@@ -411,6 +411,221 @@ function renderTable(){if(!data)return;let q=$('search').value.trim().toLowerCas
 function renderSector(){
   const root=$('sector');
 
+  const p=root.querySelector(
+    '[data-sector-period]'
+  )?.value || '1m';
+
+  const mode=root.querySelector(
+    '[data-sector-sort]'
+  )?.value || 'rs';
+
+  root.replaceChildren();
+
+  if(!data.sectors.length){
+    root.textContent='산업분류 데이터 없음';
+    return;
+  }
+
+  function menu(options,value,attribute){
+
+    const e=el('select');
+
+    e.setAttribute(attribute,'');
+
+    for(const [v,label] of options){
+
+      const o=el('option',label);
+
+      o.value=v;
+      e.append(o);
+    }
+
+    e.value=value;
+    e.onchange=()=>renderSector();
+
+    root.append(e);
+  }
+
+  menu([
+    ['1m','1개월 RS'],
+    ['3m','3개월 RS'],
+    ['6m','6개월 RS'],
+    ['12m','12개월 RS']
+  ],p,'data-sector-period');
+
+  menu([
+    ['rs','현재 RS 순'],
+    ['d5','RS Δ1W 순'],
+    ['d21','RS Δ1M 순'],
+    ['share','당일 거래대금 비중 순'],
+    ['ratio','거래대금 증가 배수 순'],
+    ['flow','거래대금 비중 개선 순']
+  ],mode,'data-sector-sort');
+
+  const pick=s=>({
+
+    rs:s.periods?.[p]?.rs,
+
+    d5:s.rotation?.['5']?.delta?.[p],
+
+    d21:s.rotation?.['21']?.delta?.[p],
+
+    share:s.turnover?.today?.share_pct,
+
+    ratio:s.turnover?.ratio_5_20,
+
+    flow:s.turnover?.share_delta_pp
+
+  })[mode];
+
+  const rows=[...data.sectors].sort((a,b)=>{
+
+    const x=pick(a);
+    const y=pick(b);
+
+    if(x==null && y==null)return 0;
+    if(x==null)return 1;
+    if(y==null)return -1;
+
+    return y-x ||
+      (b.periods?.[p]?.rs??-1)-
+      (a.periods?.[p]?.rs??-1);
+  });
+
+  const n=rows.filter(
+    s=>s.periods?.[p]?.rs!=null
+  ).length;
+
+  const r5=rows[0]?.rotation?.['5']?.date;
+
+  const r21=rows[0]?.rotation?.['21']?.date;
+
+  root.append(el(
+    'div',
+    `업종 RS ${n}/${rows.length}개 · 비교 기준 ${date(r5)} / ${date(r21)} · 현재 구성종목 기준`,
+    'sub'
+  ));
+
+  const wrap=el('div',null,'tablewrap');
+
+  const t=el('table');
+
+  const h=el('tr');
+
+  [
+    '업종',
+    'RS 1M',
+    'RS 3M',
+    'RS 6M',
+    'RS 12M',
+    'RS Δ1W',
+    'RS Δ1M',
+    '선택기간 수익률',
+    '유효 종목',
+    '커버리지',
+    '기간 평균 종목 RS',
+    '종합 평균 RS',
+    'RS≥90 종목',
+    '당일 거래대금(억)',
+    '당일 비중',
+    '5일 평균(억)',
+    '이전20일 평균(억)',
+    '5일 비중',
+    '이전20일 비중',
+    '거래대금 배수',
+    '비중 변화(%p)'
+  ].forEach(v=>h.append(el('th',v)));
+
+  t.append(h);
+
+  const signed=(v,d=0,suffix='')=>
+    v==null
+      ? '—'
+      : `${v>0?'+':''}${fmt(v,d)}${suffix}`;
+
+  for(const s of rows){
+
+    const r=el('tr');
+
+    const q=s.periods?.[p];
+
+    const v=s.turnover;
+
+    r.append(el('td',s.sector));
+
+    for(const period of ['1m','3m','6m','12m']){
+
+      const x=s.periods?.[period]?.rs;
+
+      const td=el('td',fmt(x));
+
+      if(x!=null&&x>=90){
+        td.className='gold';
+      }
+
+      r.append(td);
+    }
+
+    const addChange=(x,text)=>{
+
+      const td=el('td',text);
+
+      if(x>0)td.className='up';
+      if(x<0)td.className='down';
+
+      r.append(td);
+    };
+
+    for(const lag of ['5','21']){
+
+      const x=s.rotation?.[lag]?.delta?.[p];
+
+      addChange(x,signed(x));
+    }
+
+    addChange(
+      q?.return_pct,
+      pct(q?.return_pct)
+    );
+
+    [
+      q ? `${q.count}/${s.active_count}` : '—',
+      q ? pct(q.coverage_pct) : '—',
+      fmt(q?.mean_stock_rs,1),
+      fmt(s.mean_rs,1),
+      fmt(s.rs90),
+      fmt(v?.today?.value_eok,2),
+      pct(v?.today?.share_pct),
+      fmt(v?.recent5?.value_eok,2),
+      fmt(v?.prior20?.value_eok,2),
+      pct(v?.recent5?.share_pct),
+      pct(v?.prior20?.share_pct),
+
+      v?.ratio_5_20==null
+        ? '—'
+        : fmt(v.ratio_5_20,2)+'배'
+
+    ].forEach(x=>r.append(el('td',x)));
+
+    addChange(
+      v?.share_delta_pp,
+      signed(v?.share_delta_pp,2,'%p')
+    );
+
+    t.append(r);
+  }
+
+  wrap.append(t);
+  root.append(wrap);
+
+  root.append(el(
+    'div',
+    'RS는 현재 분류를 과거에 적용한 상대강도. 거래대금은 보통주 업종별 합계 / 전체 원본 관측 시장 거래대금. 5일과 이전20일은 중복 없음. 거래대금 자료 커버리지 80% 미만은 미산출. 순매수 아님.',
+    'sub'
+  ));
+}
+  const root=$('sector');
+
   const p=root.querySelector('select')?.value || '1m';
 
   root.replaceChildren();
