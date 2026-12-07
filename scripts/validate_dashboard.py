@@ -20,6 +20,7 @@ from vcp_state import audit_vcp_state
 from vcp_score import audit_vcp_score
 from sector_mapping import load_sector_mapping
 from sector_periods import audit_sector_periods
+from sector_rotation import audit_sector_rotation
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/v2"
@@ -547,6 +548,64 @@ def main():
                     round(g['periods'][p]['return_pct'],2),
                     g['periods'][p]['rs']
                 )
+    # Validate sector RS changes and turnover metrics.
+    rotation_errors = audit_sector_rotation(d)
+
+    errors.extend(rotation_errors)
+
+    print(
+        "Sector rotation validation:",
+        "FAIL" if rotation_errors else "PASS"
+    )
+
+    if not rotation_errors:
+
+        for lag in ('5','21'):
+
+            ranked = [
+                g for g in d['sectors']
+                if g['rotation'][lag]['delta']['1m'] is not None
+            ]
+
+            ranked.sort(
+                key=lambda g:
+                    g['rotation'][lag]['delta']['1m'],
+                reverse=True
+            )
+
+            for g in ranked[:5]:
+
+                print(
+                    "Sector RS rising:",
+                    lag,
+                    g['sector'],
+                    g['rotation'][lag]['delta']['1m']
+                )
+
+        turnover_ranked = [
+            g for g in d['sectors']
+            if g['turnover']['today']['share_pct'] is not None
+        ]
+
+        turnover_ranked.sort(
+            key=lambda g:
+                g['turnover']['today']['share_pct'],
+            reverse=True
+        )
+
+        for g in turnover_ranked[:5]:
+
+            print(
+                "Sector turnover top:",
+                g['sector'],
+                round(
+                    g['turnover']['today']['share_pct'],2
+                ),
+                "ratio=",
+                g['turnover']['ratio_5_20'],
+                "share_delta=",
+                g['turnover']['share_delta_pp']
+            )
     # GitHub Actions 검증 결과
     lines = [
         "## Dashboard validation",
