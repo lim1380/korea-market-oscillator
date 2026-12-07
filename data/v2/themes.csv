@@ -9,3 +9,42 @@ POWER_GRID,전력기기,298040,KOSPI,효성중공업,product,official,https://ww
 POWER_GRID,전력기기,010120,KOSPI,LS ELECTRIC,product,official,https://www.ls-electric.com/ko/product/category/AAA009,전력용 변압기,2026-12-07
 POWER_GRID,전력기기,103590,KOSPI,일진전기,product,official,https://www.iljinelectric.com/business-area/heavy-electrical/uhv-transformer?lang=ko,초고압 변압기,2026-12-07
 POWER_GRID,전력기기,062040,KOSPI,산일전기,product,official,https://www.sanil.co.kr/kr/,전력용 및 배전용 변압기,2026-12-07
+NUCLEAR,원전,034020,KOSPI,두산에너빌리티,equipment,official,https://www.doosanenerbility.com/kr/business/nuclear_large,원전 주기기 및 증기발생기,2026-12-07
+NUCLEAR,원전,052690,KOSPI,한전기술,service,official,https://www.kepco-enc.com/menu.es?mid=a10302020100,원전 종합설계 및 원자로계통설계,2026-12-07
+NUCLEAR,원전,051600,KOSPI,한전KPS,service,official,https://www.kps.co.kr/web/company/business/techservice/nuclear.do,원전 설비 검사 및 정비,2026-12-07
+NUCLEAR,원전,000720,KOSPI,현대건설,infrastructure,official,https://www2.hdec.kr/kr/company/press_view.aspx?CompanyPressSeq=433,원전 건설 및 시공,2026-12-07
+NUCLEAR,원전,105840,KOSPI,우진,equipment,filing,https://kind.krx.co.kr/external/2026/03/04/000523/20260304001165/00591.htm,원자력발전소용 계측기,2026-12-07
+SEMICON_FRONTEND,반도체 전공정 장비,240810,KOSDAQ,원익IPS,equipment,filing,https://kind.krx.co.kr/external/2026/03/16/002353/20260316006727/11011.htm,반도체 제조용 증착 및 열처리 장비,2026-12-07
+SEMICON_FRONTEND,반도체 전공정 장비,036930,KOSDAQ,주성엔지니어링,equipment,official,https://www.jusung.com/document/semiconductor,반도체 ALD 및 ALG 증착 장비,2026-12-07
+SEMICON_FRONTEND,반도체 전공정 장비,084370,KOSDAQ,유진테크,equipment,filing,https://kind.krx.co.kr/external/2026/05/13/000821/20260513001831/11013.htm,반도체 전공정 증착 장비,2026-12-07
+SEMICON_FRONTEND,반도체 전공정 장비,095610,KOSDAQ,테스,equipment,official,https://www.hites.co.kr/bbs/board.php?bo_table=a1,PECVD 및 Dry Cleaning 장비,2026-12-07
+SEMICON_FRONTEND,반도체 전공정 장비,403870,KOSDAQ,HPSP,equipment,official,https://www.thehpsp.com/,고압 수소 어닐링 장비,2026-12-07
+ROBOTICS,로봇,277810,KOSDAQ,레인보우로보틱스,product,official,https://rainbow-robotics.com/company/%ED%9A%8C%EC%82%AC%EC%86%8C%EA%B0%9C/,협동로봇 및 모바일 로봇,2026-12-07
+ROBOTICS,로봇,108490,KOSDAQ,로보티즈,component,official,https://www.robotis.com/ko/,다이나믹셀 로봇 액추에이터,2026-12-07
+ROBOTICS,로봇,056080,KOSDAQ,유진로봇,product,official,https://yujinrobot.com/products/custom-amr,자율이동로봇 AMR,2026-12-07
+ROBOTICS,로봇,090360,KOSDAQ,로보스타,product,official,https://www.robostar.co.kr/kr/product/list,산업용 로봇,2026-12-07
+ROBOTICS,로봇,388720,KOSDAQ,유일로보틱스,product,official,https://www.yuilrobotics.com/support,협동로봇 및 다관절로봇,2026-12-07
+NETWORK_SECURITY,네트워크 보안,053800,KOSDAQ,안랩,product,filing,https://kind.krx.co.kr/external/2026/03/20/001105/20260320004164/11011.htm,네트워크 보안 제품 및 서비스,2026-12-07
+NETWORK_SECURITY,네트워크 보안,136540,KOSDAQ,윈스테크넷,product,filing,https://kind.krx.co.kr/external/2025/08/14/000230/20250814000580/11012.htm,침입방지 및 네트워크 보안장비,2026-12-07
+NETWORK_SECURITY,네트워크 보안,263860,KOSDAQ,지니언스,software,official,https://www.genians.co.kr/products/genian-nac/,네트워크 접근제어 NAC,2026-12-07
+NETWORK_SECURITY,네트워크 보안,356680,KOSDAQ,엑스게이트,product,official,https://www.axgate.com/main/about/product/ngfw.php,차세대 방화벽 및 VPN,2026-12-07
+NETWORK_SECURITY,네트워크 보안,170790,KOSDAQ,파이오링크,product,official,https://www.piolink.com/kr/product/Cloud-Security-Switch.php,TiFRONT 보안스위치,2026-12-07
+PQC,양자내성암호(PQC),456010,KOSDAQ,아이씨티케이,component,official,https://ictk.com/quantumtech,PQC 기반 보안칩 및 실리콘 IP,2026-12-07
+PQC,양자내성암호(PQC),203650,KOSDAQ,드림시큐리티,software,official,https://extranet.dreamsecurity.com/solution/security/quantum-cryptography,Magic QCrypto 및 PQC TLS,2026-12-07
+PQC,양자내성암호(PQC),042510,KOSDAQ,라온시큐어,software,official,https://www.raon.com/ko/about/news_list/view/395,PQC 전자서명 및 구간암호화 상용화,2026-12-07
+PQC,양자내성암호(PQC),053350,KOSDAQ,이니텍,software,official,https://www.initech.com/html/sub/solu/solu_qcrypto.html,INISAFE QCrypto 암호모듈,2026-12-07
+PQC,양자내성암호(PQC),356680,KOSDAQ,엑스게이트,product,official,https://www.axgate.com/main/about/product/quantum.php,PQC 확장 지원 Quantum VPN,2026-12-07
+PQC,양자내성암호(PQC),158430,KOSDAQ,아톤,software,official,https://www.atoncorp.com/press-view/93,PQC 기반 Quantum SafeOTP 출시,2026-12-07
+PQC,양자내성암호(PQC),192250,KOSDAQ,케이사인,software,official,https://www.ksign.com/ksign/company/history.php,PQC 솔루션 출시 및 시범전환 사업,2026-12-07
+DEFENSE,방산,012450,KOSPI,한화에어로스페이스,product,official,https://www.hanwha.co.kr/business/manufacture/aerospace.do,방위산업 시스템 제조,2026-12-07
+DEFENSE,방산,079550,KOSPI,LIG디펜스앤에어로스페이스,product,official,https://www.ligdefenseaerospace.com/news/nex1newsView.do?bbs_no=7345,방산 시스템 개발 및 양산,2026-12-07
+DEFENSE,방산,047810,KOSPI,한국항공우주,product,official,https://www.koreaaero.com/KO/Business/MilitaryAircraftMRO.aspx,군용 항공기 개발 및 정비,2026-12-07
+DEFENSE,방산,064350,KOSPI,현대로템,product,official,https://www.hyundai-rotem.co.kr/ko/business/defense/details.do?productNm=K2+%EC%A0%84%EC%B0%A8,지상 방산장비 제조,2026-12-07
+DEFENSE,방산,272210,KOSPI,한화시스템,product,official,https://www.hanwha.co.kr/business/manufacture/systems.do,방산전자 및 통합 시스템,2026-12-07
+DEFENSE,방산,329180,KOSPI,HD현대중공업,product,filing,https://kind.krx.co.kr/external/2026/03/20/001094/20260320004139/11011.htm,함정 건조 사업,2026-12-07
+DEFENSE,방산,042660,KOSPI,한화오션,product,official,https://www.hanwhaocean.com/whatwedo/pr/,특수선 건조 사업,2026-12-07
+SHIPBUILDING,조선·기자재,329180,KOSPI,HD현대중공업,product,filing,https://kind.krx.co.kr/external/2026/03/20/001094/20260320004139/11011.htm,선박 및 선박엔진 제조,2026-12-07
+SHIPBUILDING,조선·기자재,010140,KOSPI,삼성중공업,product,filing,https://kind.krx.co.kr/external/2026/02/13/001435/20260213003290/00591.htm,LNG선 및 해양플랜트 건조,2026-12-07
+SHIPBUILDING,조선·기자재,042660,KOSPI,한화오션,product,official,https://www.hanwhaocean.com/whatwedo/cv/,LNG 운반선 및 상선 건조,2026-12-07
+SHIPBUILDING,조선·기자재,009540,KOSPI,HD한국조선해양,service,official,https://hd-ksoe.com/kr/business/ksoe/contents,연결 조선사업 및 엔지니어링,2026-12-07
+SHIPBUILDING,조선·기자재,071970,KOSPI,HD현대마린엔진,equipment,filing,https://kind.krx.co.kr/external/2026/03/16/002135/20260316006113/11011.htm,선박용 엔진 및 부품 제조,2026-12-07
