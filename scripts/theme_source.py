@@ -50,8 +50,9 @@ class DartClient:
             raise DartError(
                 'DART_API_KEY is missing'
             )
-
     def fetch(self, endpoint, **params):
+        import http.client
+
         query = urllib.parse.urlencode({
             'crtfc_key': self.key,
             **params
@@ -59,7 +60,20 @@ class DartClient:
 
         url = BASE + endpoint + '?' + query
 
-        for attempt in range(3):
+        receipt = str(
+            params.get('rcept_no', '-')
+        )
+
+        if not re.fullmatch(
+            r'\d{14}', receipt
+        ):
+            receipt = '-'
+
+        last = 'unknown'
+
+        for attempt, timeout in enumerate(
+            (30, 45, 60), 1
+        ):
 
             if self.calls >= MAX_REQUESTS:
                 raise DartError(
@@ -69,11 +83,21 @@ class DartClient:
             self.calls += 1
 
             time.sleep(0.2)
+            start = time.monotonic()
 
             try:
-                with urllib.request.urlopen(
+                request = urllib.request.Request(
                     url,
-                    timeout=45
+                    headers={
+                        'User-Agent':
+                            'MarketThemeResearch/1.0',
+                        'Accept': '*/*'
+                    }
+                )
+
+                with urllib.request.urlopen(
+                    request,
+                    timeout=timeout
                 ) as response:
 
                     raw = response.read(
@@ -89,7 +113,16 @@ class DartClient:
 
             except urllib.error.HTTPError as e:
 
-                if e.code != 429 and e.code < 500:
+                last = f'HTTP_{e.code}'
+
+                retry = (
+                    e.code in (408, 429)
+                    or e.code >= 500
+                )
+
+                e.close()
+
+                if not retry:
                     raise DartError(
                         f'DART HTTP {e.code}'
                     ) from None
@@ -97,16 +130,39 @@ class DartClient:
             except (
                 urllib.error.URLError,
                 TimeoutError,
-                OSError
-            ):
-                pass
+                OSError,
+                http.client.HTTPException
+            ) as e:
 
-            time.sleep(2 ** attempt)
+                reason = getattr(
+                    e, 'reason', e
+                )
+
+                last = type(reason).__name__
+
+                errno = getattr(
+                    reason, 'errno', None
+                )
+
+                if isinstance(errno, int):
+                    last += f'_{errno}'
+
+            print(
+                'DART retry:',
+                endpoint,
+                receipt,
+                f'attempt={attempt}/3',
+                f'elapsed={time.monotonic()-start:.1f}s',
+                f'cause={last}',
+                flush=True
+            )
+
+            if attempt < 3:
+                time.sleep(2 ** attempt)
 
         raise DartError(
-            'DART network retry exhausted'
-        )
-
+            f'DART transport exhausted: {last}'
+        ) from None
     def json(self, endpoint, **params):
         raw = self.fetch(endpoint, **params)
 
