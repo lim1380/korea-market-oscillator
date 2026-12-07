@@ -22,7 +22,7 @@ from sector_mapping import load_sector_mapping
 from sector_periods import audit_sector_periods
 from sector_rotation import audit_sector_rotation
 from sector_breadth import audit_sector_breadth
-
+from sector_breadth_changes import audit_breadth_changes
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/v2"
 WEB = ROOT / "web/data"
@@ -652,6 +652,88 @@ def main():
                         metric
                     ]['pct']
                 )
+    # STEP 8-E-2: Validate historical breadth changes.
+    breadth_change_errors = audit_breadth_changes(d)
+
+    errors.extend(breadth_change_errors)
+
+    print(
+        "Sector breadth change validation:",
+        "FAIL" if breadth_change_errors else "PASS"
+    )
+
+    if not breadth_change_errors:
+
+        for lag in ('5', '21'):
+
+            for metric in (
+                'price_high_52w',
+                'rs_line_high_52w',
+                'rs90',
+                'rs80',
+                'above_ma50',
+                'above_ma200'
+            ):
+
+                comparable = [
+                    g for g in d['sectors']
+
+                    if g['breadth_changes'][lag][
+                        'delta_pp'
+                    ][metric] is not None
+                ]
+
+                comparable.sort(
+                    key=lambda g: g[
+                        'breadth_changes'
+                    ][lag]['delta_pp'][metric],
+                    reverse=True
+                )
+
+                print(
+                    "Sector breadth change audit:",
+                    lag,
+                    metric,
+                    "comparable=",
+                    len(comparable)
+                )
+
+                for g in comparable[:5]:
+
+                    x = g['breadth_changes'][lag]
+
+                    print(
+                        "Sector breadth rising:",
+                        lag,
+                        metric,
+                        g['sector'],
+                        "prior=",
+                        x['prior']['metrics'][
+                            metric
+                        ]['pct'],
+                        "current=",
+                        g['breadth']['metrics'][
+                            metric
+                        ]['pct'],
+                        "delta_pp=",
+                        x['delta_pp'][metric]
+                    )
+
+                for g in reversed(comparable[-3:]):
+
+                    change = g['breadth_changes'][
+                        lag
+                    ]['delta_pp'][metric]
+
+                    if change < 0:
+                        print(
+                            "Sector breadth falling:",
+                            lag,
+                            metric,
+                            g['sector'],
+                            "delta_pp=",
+                            change
+                        )
     # GitHub Actions 검증 결과
     lines = [
         "## Dashboard validation",
