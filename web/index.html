@@ -408,7 +408,123 @@ const lineCols=[
   ['cap','시총(억)']
 ];const normalCols=[['name','종목'],['code','코드'],['market','시장'],['rs','RS'],['rs_market','시장 RS'],['rs_1m','RS 1M'],['rs_3m','RS 3M'],['rs_6m','RS 6M'],['rs_12m','RS 12M'],['rs_prev_5','RS 1주 전'],['rs_delta_5','RS Δ1W'],['rs_prev_21','RS 1개월 전'],['rs_delta_21','RS Δ1M'],['close','종가'],['pct','등락(%)'],['high_gap','고가 대비(%)'],['low_gain','저가 대비(%)'],['ret3','3개월(%)'],['value','거래대금(억)'],['cap','시총(억)'],['vcp','VCP'],['failed','미통과']];const vcpCols=[['vstatus','상태'],['name','종목'],['code','코드'],['rs','RS'],['vcount','수축 횟수'],['vdepth','수축 폭'],['vpivot','피벗'],['vdist','피벗 대비(%)'],['vdry','거래량 건조도'],['value','거래대금(억)']];function val(s,k){if(k.startsWith('v2_'))return vcp2Value(s,k);if(k==='rs_selected')return s[rsFilterKey()];return ({vstatus:s.vcp?.status,vcount:s.vcp?.count,vdepth:s.vcp?.depth?.join('% → ')+'%',vpivot:s.vcp?.pivot,vdist:s.vcp?.distance,vdry:s.vcp?.dry})[k]??s[k]}
 function renderTable(){if(!data)return;let q=$('search').value.trim().toLowerCase(),market=$('market').value,r=Number($('minRS').value)||0,v=Number($('minValue').value)||0,cap=Number($('minCap').value)||0;let set=new Set(tab==='new'?data.new:tab==='removed'?data.removed:[]);filtered=data.stocks.filter(s=>{if(tab==='trend'&&!s.passed)return false;if(tab==='rising'&&s.rs_rising!==true)return false;if(tab==='rsline'&&s.rs_line_high_52w!==true)return false;if(tab==='ipo'&&s.new_listing_candidate!==true)return false;if($('onlyLeading').checked&&s.rs_line_leading!==true)return false;if(tab==='vcp'&&!s.vcp)return false;if(tab==='vcp2'&&!vcp2Match(s))return false;if(tab==='watch'&&!watch.has(s.key))return false;if((tab==='new'||tab==='removed')&&!set.has(s.key))return false;return (!q||s.name.toLowerCase().includes(q)||s.code.toLowerCase().includes(q))&&(!market||s.market===market)&&rsFilterMatch(s,r)&&(!v||(s.value??0)>=v)&&(!cap||(s.cap??0)>=cap)&&(tab==='vcp2'||!$('onlyCandidate').checked||s.vcp?.status==='VCP 후보')});filtered.sort((a,b)=>{let x=val(a,sort),y=val(b,sort);if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;let c=typeof x==='number'&&typeof y==='number'?x-y:String(x).localeCompare(String(y),'ko');return desc?-c:c});if(tab==='vcp'&&sort==='rs'){filtered.sort((a,b)=>{const s=x=>x.vcp.status==='VCP 후보'||x.vcp.status.startsWith('돌파')?0:1;return s(a)-s(b)})}let cols=screenerCols(),head=el('tr');head.append(el('th','☆'));for(let [k,label] of cols){let th=el('th',label+(sort===k?(desc?' ▼':' ▲'):''),k==='name'?'name':'');th.onclick=()=>{if(sort===k)desc=!desc;else{sort=k;desc=true}page=0;renderTable()};head.append(th)}$('thead').replaceChildren(head);$('tbody').replaceChildren();page=Math.min(page,Math.max(0,Math.ceil(filtered.length/PAGE)-1));for(let s of filtered.slice(page*PAGE,(page+1)*PAGE)){let tr=el('tr');tr.classList.toggle('selected',selected?.key===s.key);tr.onclick=()=>selectStock(s);let st=el('td'),b=el('button',watch.has(s.key)?'★':'☆','star'+(watch.has(s.key)?' on':''));b.setAttribute('aria-label','관심종목 '+s.name);b.onclick=e=>{e.stopPropagation();watch.has(s.key)?watch.delete(s.key):watch.add(s.key);saveWatch();renderTable()};st.append(b);tr.append(st);for(let [k] of cols){let x=val(s,k),td=el('td');if(k==='name'){td.className='name';td.append(el('strong',s.name));if(!s.active)td.append(el('small',' · 무거래','sub'))}else if(['rs','rs_market','rs_1m','rs_3m','rs_6m','rs_12m','rs_selected'].includes(k)){let box=el('div',null,'rs'),bar=el('div',null,'bar'),span=el('span');span.style.width=(x??0)+'%';bar.append(span);box.append(bar,el('span',fmt(x)));td.append(box)}else if(k.startsWith('v2_')){td.textContent=vcp2Format(k,x);if(k==='v2_status'&&s.vcp_state?.status==='READY')td.className='gold'}else if(k==='first_seen'){td.textContent=x?date(x):'—'}else if(['rs_return_1m','rs_return_3m'].includes(k)){td.textContent=pct(x==null?null:x*100);td.className=x>0?'up':x<0?'down':''}else if(['rs_delta_5','rs_delta_21'].includes(k)){td.textContent=x==null?'—':`${x>0?'+':''}${fmt(x)}p`;td.className=x>0?'up':x<0?'down':''}else if(k==='rs_line_leading'){td.textContent=x===true?'★ 선행':x===false?'동반':'—';if(x===true)td.className='gold'}else if(['pct','high_gap','low_gain','ret3','vdist','rs_line_gap_52w','rs_line_price_gap_52w'].includes(k)){td.textContent=pct(x);td.className=x>0?'up':x<0?'down':''}else if(k==='vcp'){td.textContent=s.vcp?(s.vcp.status==='VCP 후보'?'★ 후보':s.vcp.status):'—';if(s.vcp?.status==='VCP 후보')td.className='gold'}else if(k==='vstatus'){td.textContent=x;if(x==='VCP 후보')td.className='gold';if(x?.startsWith('돌파'))td.className='good'}else if(k==='failed'){td.textContent=s.passed?'모두 통과':s.failed.join(' · ');td.title=td.textContent}else if(['close','cap','value','vpivot','vdry','vcount'].includes(k))td.textContent=fmt(x,k==='vdry'?2:0);else td.textContent=x??'—';tr.append(td)}$('tbody').append(tr)}if(!filtered.length){let tr=el('tr'),td=el('td',(tab==='new'||tab==='removed')&&!data.comparison_ready?'비교할 직전 실행일 결과가 아직 없습니다.':'조건에 맞는 종목이 없거나 데이터가 준비되지 않았습니다.','empty');td.colSpan=cols.length+1;tr.append(td);$('tbody').append(tr)}$('count').textContent=`${fmt(filtered.length)}종목`+((tab==='new'||tab==='removed')&&data.comparison_date?' · 비교 기준 '+date(data.comparison_date):'');const pages=Math.max(1,Math.ceil(filtered.length/PAGE));$('pageInfo').textContent=`${page+1} / ${pages} 페이지`;$('prev').disabled=page===0;$('next').disabled=page>=pages-1;}
-function renderSector(){const root=$('sector');root.replaceChildren();if(!data.sectors.length){root.textContent='실제 산업분류 데이터(sectors.csv) 연결 후 표시됩니다. KRX 소속부를 산업으로 간주하지 않습니다.';return}let wrap=el('div',null,'tablewrap'),t=el('table'),h=el('tr');['섹터','RS 산출 종목','평균 RS','RS≥90'].forEach(v=>h.append(el('th',v)));t.append(h);for(let s of data.sectors){let r=el('tr');[s.sector,fmt(s.count),fmt(s.mean_rs,1),fmt(s.rs90)].forEach(v=>r.append(el('td',v)));t.append(r)}wrap.append(t);root.append(wrap)}
+function renderSector(){
+  const root=$('sector');
+
+  const p=root.querySelector('select')?.value || '1m';
+
+  root.replaceChildren();
+
+  if(!data.sectors.length){
+    root.textContent='산업분류 데이터 없음';
+    return;
+  }
+
+  const select=el('select');
+
+  for(const [v,label] of [
+    ['1m','1개월 RS'],
+    ['3m','3개월 RS'],
+    ['6m','6개월 RS'],
+    ['12m','12개월 RS']
+  ]){
+    const option=el('option',label);
+    option.value=v;
+    select.append(option);
+  }
+
+  select.value=p;
+  select.onchange=()=>renderSector();
+
+  root.append(select);
+
+  const rows=[...data.sectors].sort((a,b)=>{
+    const x=a.periods?.[p]?.rs;
+    const y=b.periods?.[p]?.rs;
+
+    if(x==null && y==null)return 0;
+    if(x==null)return 1;
+    if(y==null)return -1;
+
+    return y-x ||
+      b.periods[p].return_pct-a.periods[p].return_pct;
+  });
+
+  const n=rows.filter(
+    s=>s.periods?.[p]?.rs!=null
+  ).length;
+
+  root.append(el(
+    'div',
+    `업종 RS 산출 ${n}/${rows.length}개 · 동일가중 · 최소 5종목 및 커버리지 80%`,
+    'sub'
+  ));
+
+  const wrap=el('div',null,'tablewrap');
+  const t=el('table');
+  const h=el('tr');
+
+  [
+    '업종',
+    'RS 1M',
+    'RS 3M',
+    'RS 6M',
+    'RS 12M',
+    '선택기간 수익률',
+    '유효 종목',
+    '커버리지',
+    '기간 평균 종목 RS',
+    '종합 평균 RS',
+    'RS≥90 종목'
+  ].forEach(v=>h.append(el('th',v)));
+
+  t.append(h);
+
+  for(const s of rows){
+    const r=el('tr');
+    const q=s.periods?.[p];
+
+    r.append(el('td',s.sector));
+
+    for(const period of ['1m','3m','6m','12m']){
+      const score=s.periods?.[period]?.rs;
+
+      const td=el('td',fmt(score));
+
+      if(score!=null && score>=90){
+        td.className='gold';
+      }
+
+      r.append(td);
+    }
+
+    const ret=el('td',pct(q?.return_pct));
+
+    if(q?.return_pct>0)ret.className='up';
+    if(q?.return_pct<0)ret.className='down';
+
+    r.append(ret);
+
+    [
+      q ? `${q.count}/${s.active_count}` : '—',
+      q ? pct(q.coverage_pct) : '—',
+      fmt(q?.mean_stock_rs,1),
+      fmt(s.mean_rs,1),
+      fmt(s.rs90)
+    ].forEach(v=>r.append(el('td',v)));
+
+    t.append(r);
+  }
+
+  wrap.append(t);
+  root.append(wrap);
+
+  root.append(el(
+    'div',
+    '현재 구성종목 기준 기간 수익률 평균의 업종 간 순위. 공식 업종지수 수익률과는 다릅니다.',
+    'sub'
+  ));
+}
 function canvas(id){let c=$(id),w=Math.max(250,c.clientWidth),h=c.clientHeight||250,d=window.devicePixelRatio||1;c.width=w*d;c.height=h*d;let ctx=c.getContext('2d');ctx.scale(d,d);ctx.clearRect(0,0,w,h);return {ctx,w,h}}function line(ctx,pts,color){ctx.strokeStyle=color;ctx.lineWidth=1.7;ctx.beginPath();let active=false;for(let p of pts){if(!p){active=false;continue}if(!active){ctx.moveTo(...p);active=true}else ctx.lineTo(...p)}ctx.stroke()}
 function drawHistory(){if(!data)return;const {ctx,w,h}=canvas('history'),a=data.history.slice(-252),l=38,r=w-55,top=12,b=h-26;let ks=a.map(x=>x.kospi).filter(x=>x!=null),min=ks.length?Math.min(...ks):0,max=ks.length?Math.max(...ks):1;ctx.font='11px system-ui';ctx.fillStyle='#a0a0ae';ctx.strokeStyle='#30303c';for(let i=0;i<=4;i++){let y=top+(b-top)*i/4;ctx.beginPath();ctx.moveTo(l,y);ctx.lineTo(r,y);ctx.stroke();ctx.fillText(String(100-i*25),3,y+4);if(ks.length)ctx.fillText(fmt(max-(max-min)*i/4),r+4,y+4)}let x=i=>l+(r-l)*i/Math.max(1,a.length-1);line(ctx,a.map((z,i)=>z.fear==null?null:[x(i),b-(b-top)*z.fear/100]),'#ffd15b');line(ctx,a.map((z,i)=>z.kospi==null?null:[x(i),b-(b-top)*(z.kospi-min)/Math.max(1,max-min)]),'#70a8fc');if(a.length){ctx.fillText(date(a[0].date),l,h-5);ctx.fillText(date(a[a.length-1].date),r-70,h-5)}}
 async function selectStock(s){selected=s;let req=++chartRequest;$('stocktitle').textContent=`${s.name} (${s.code}) · ${fmt(s.close)}원`;$('stockmeta').textContent=`${s.market} · RS ${fmt(s.rs)} · ${s.kind} · ${s.class_source} · ${s.vcp?.status??'VCP 미충족'}`;chartData=[];drawStock();renderTable();$('chartsection').scrollIntoView({behavior:'smooth',block:'nearest'});try{let res=await fetch(`data/charts/${s.key.replace(':','_')}.json?v=${encodeURIComponent(data.updated)}`);if(!res.ok)throw Error('차트 데이터 없음');let a=await res.json();if(req!==chartRequest)return;chartData=a;drawStock()}catch(e){if(req===chartRequest)$('chartnote').textContent=e.message}}
