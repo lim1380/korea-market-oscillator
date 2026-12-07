@@ -18,6 +18,7 @@ from vcp_score import build_vcp_score
 from sector_mapping import load_sector_mapping
 from sector_periods import build_sector_periods
 from sector_rotation import build_sector_rotation
+from sector_breadth_changes import build_breadth_changes
 from sector_breadth import (
     build_breadth_flags,
     build_sector_breadth
@@ -1081,6 +1082,26 @@ def build():
             len(groups),
             flush=True
         )
+    # STEP 8-E-2: Historical sector breadth changes.
+    breadth_changes = build_breadth_changes(
+        stocks,
+        adj,
+        unknown,
+        volume,
+        rs_benchmark
+    )
+
+    for group in groups:
+        group['breadth_changes'] = breadth_changes[
+            group['sector']
+        ]
+
+    print(
+        'Sector breadth changes complete:',
+        len(breadth_changes),
+        'groups',
+        flush=True
+    )
     groups.sort(key=lambda x:x['mean_rs'] or -1,reverse=True)
     hst=[{'date':d,'fear':nullable(fear.loc[d],1),'kospi':nullable(idx.loc[d])} for d in dates]
     now=dt.datetime.now(KST);today=now.strftime('%Y%m%d');age=(now.date()-end).days
