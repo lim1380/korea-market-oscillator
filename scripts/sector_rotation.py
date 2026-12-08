@@ -44,7 +44,10 @@ def diff(a, b):
 
 
 def build_sector_rotation(
-    stocks, adj, unknown, volume, value
+    stocks, adj, unknown, volume, value,
+    *,
+    period_builder=build_sector_periods,
+    group_members=None
 ):
     keys = [s['key'] for s in stocks]
 
@@ -60,7 +63,7 @@ def build_sector_rotation(
 
     dates = list(adj.index)
 
-    current = build_sector_periods(stocks)
+    current = period_builder(stocks)
 
     result = {
         sec: {
@@ -104,7 +107,7 @@ def build_sector_rotation(
                 for s in stocks
             ]
 
-            past = build_sector_periods(rows)
+            past = period_builder(rows)
             day = dates[stop-1]
 
         for sec in result:
@@ -129,14 +132,23 @@ def build_sector_rotation(
         np.isfinite(value) & value.ge(0)
     )
 
-    members = {
-        sec: [
-            s['key'] for s in stocks
-            if s['sector']==sec
-            and s['kind'].startswith('보통주')
-        ]
-        for sec in result
-    }
+    members = (
+        group_members
+        if group_members is not None
+        else {
+            sec: [
+                s['key'] for s in stocks
+                if s['sector']==sec
+                and s['kind'].startswith('보통주')
+            ]
+            for sec in result
+        }
+    )
+
+    if set(members) != set(result):
+        raise ValueError(
+            'Group membership mismatch'
+        )
 
     for label, (days, offset) in WINDOWS.items():
 
