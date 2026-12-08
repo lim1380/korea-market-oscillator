@@ -734,6 +734,32 @@ def main():
                             "delta_pp=",
                             change
                         )
+    # STEP 8-F-5: Validate integrated theme data.
+
+    try:
+
+        from theme_dashboard import (
+            validate_dashboard_themes
+        )
+
+        validate_dashboard_themes(d)
+
+        print(
+            'Integrated theme dashboard validation:',
+            'PASS'
+        )
+
+    except Exception as e:
+
+        errors.append(
+            'Theme dashboard validation failed: '
+            + str(e)
+        )
+
+        print(
+            'Integrated theme dashboard validation:',
+            'FAIL'
+        )
     # GitHub Actions 검증 결과
     lines = [
         "## Dashboard validation",
