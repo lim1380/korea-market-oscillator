@@ -1,0 +1,164 @@
+name: Theme Auto Update
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'bootstrap: initialize store / refresh: update filings'
+        required: true
+        type: choice
+        options: [bootstrap, refresh]
+        default: bootstrap
+
+  schedule:
+    - cron: '30 12 * * *'
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: theme-auto-classification
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+
+    env:
+      THEME_STORE_DIR: ${{ runner.temp }}/theme-store
+      THEME_SCHEDULED: ${{ github.event_name == 'schedule' }}
+      MODE: ${{ github.event_name == 'schedule' && 'refresh' || inputs.mode }}
+
+    steps:
+
+      - name: Checkout latest market data and engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify engine and prepare storage branch
+        id: store
+        run: |
+          python scripts/theme_auto.py selftest
+          python scripts/theme_auto_v3.py selftest
+          python -m py_compile scripts/theme_auto_update.py
+
+          remote=$(git ls-remote --heads origin refs/heads/theme-feature-store)
+
+          if [[ -n "$remote" ]]; then
+            git fetch origin refs/heads/theme-feature-store:refs/remotes/origin/theme-feature-store
+
+            git worktree add --detach "$THEME_STORE_DIR" refs/remotes/origin/theme-feature-store
+
+            echo 'exists=true' >> "$GITHUB_OUTPUT"
+
+            test -f "$THEME_STORE_DIR/state.json.gz"
+            test "$MODE" = refresh
+          else
+            test "$MODE" = bootstrap
+
+            git worktree add --detach "$THEME_STORE_DIR" HEAD
+
+            git -C "$THEME_STORE_DIR" switch --orphan theme-feature-store
+
+            echo 'exists=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore original verified V3 inputs
+        if: ${{ inputs.mode == 'bootstrap' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-feature-inputs
+          path: theme_bootstrap/inputs/
+          github-token: ${{ github.token }}
+          run-id: '47985301626'
+
+      - name: Restore original V3 results
+        if: ${{ inputs.mode == 'bootstrap' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-v3-results
+          path: theme_bootstrap/results/
+          github-token: ${{ github.token }}
+          run-id: '47985301626'
+
+      - name: Restore all eight feature shards
+        if: ${{ inputs.mode == 'bootstrap' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: theme-features-*
+          path: theme_bootstrap/shards/
+          github-token: ${{ github.token }}
+          run-id: '47985301626'
+
+      - name: Bootstrap or update changed reports
+        id: run
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+        run: |
+          set +e
+          python scripts/theme_auto_update.py "$MODE"
+          rc=$?
+          set -e
+
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+
+          if [[ "$rc" != 0 && "$rc" != 2 ]]; then
+            exit "$rc"
+          fi
+
+      - name: Preserve update snapshot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: theme-update-state
+          path: |
+            ${{ env.THEME_STORE_DIR }}/state.json.gz
+            ${{ env.THEME_STORE_DIR }}/pending.json.gz
+            ${{ env.THEME_STORE_DIR }}/theme_memberships.csv
+            ${{ env.THEME_STORE_DIR }}/summary.json
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Publish only to dedicated storage branch
+        run: |
+          git -C "$THEME_STORE_DIR" config user.name 'github-actions[bot]'
+
+          git -C "$THEME_STORE_DIR" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          git -C "$THEME_STORE_DIR" add -A
+
+          if git -C "$THEME_STORE_DIR" diff --cached --quiet; then
+            echo 'No changes to storage branch'
+          else
+            git -C "$THEME_STORE_DIR" commit -m "Update theme feature snapshot ${GITHUB_RUN_ID}"
+
+            git -C "$THEME_STORE_DIR" push origin HEAD:refs/heads/theme-feature-store
+          fi
+
+      - name: Show saved summary and pending status
+        if: always()
+        run: |
+          if [[ -f "$THEME_STORE_DIR/summary.json" ]]; then
+            cat "$THEME_STORE_DIR/summary.json"
+
+            echo '## Last complete theme snapshot' >> "$GITHUB_STEP_SUMMARY"
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"
+            cat "$THEME_STORE_DIR/summary.json" >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [[ -f "$THEME_STORE_DIR/pending.json.gz" ]]; then
+            echo 'Partial checkpoint retained; complete snapshot unchanged.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Mark incomplete collection for recovery
+        if: ${{ steps.run.outputs.rc == '2' }}
+        run: exit 1
