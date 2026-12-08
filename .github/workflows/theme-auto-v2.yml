@@ -1,0 +1,105 @@
+name: Theme Auto V2 Classification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: theme-auto-classification
+  cancel-in-progress: false
+
+jobs:
+
+  classify-v2:
+    name: Build contextual theme classifications
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+
+      - name: Restore verified baseline
+        uses: actions/checkout@v4
+        with:
+          ref: 41ec555ee4d67a316267d1f035933cfccf3c032f
+
+      - name: Checkout V2 classification script
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: v2-code
+          sparse-checkout: scripts/theme_auto_v2.py
+          sparse-checkout-cone-mode: false
+
+      - name: Install V2 script
+        run: |
+          cp v2-code/scripts/theme_auto_v2.py \
+            scripts/theme_auto_v2.py
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run classification tests
+        run: |
+          python scripts/theme_auto.py selftest
+          python scripts/theme_auto_v2.py selftest
+
+      - name: Restore source manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-source-discovery
+          path: theme_source_output/
+          github-token: ${{ github.token }}
+          run-id: '47756793287'
+
+      - name: Restore full classification results
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-auto-results
+          path: base_results/
+          github-token: ${{ github.token }}
+          run-id: '47953583949'
+
+      - name: Restore contextual evidence audit
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-audit-results
+          path: audit_results/
+          github-token: ${{ github.token }}
+          run-id: '47967416896'
+
+      - name: Build contextual V2 classifications
+        run: |
+          python scripts/theme_auto_v2.py
+
+      - name: Show V2 classification summary
+        if: always()
+        run: |
+          if [ -f theme_v2_output/summary.json ]; then
+
+            cat theme_v2_output/summary.json
+
+            echo "## Theme V2 classification" \
+              >> "$GITHUB_STEP_SUMMARY"
+
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"
+
+            cat theme_v2_output/summary.json \
+              >> "$GITHUB_STEP_SUMMARY"
+
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+          fi
+
+      - name: Upload V2 classification results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: theme-v2-results
+          path: theme_v2_output/
+          retention-days: 30
+          if-no-files-found: warn
