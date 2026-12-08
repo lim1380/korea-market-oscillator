@@ -1,0 +1,230 @@
+{
+  "meta": {
+    "engine": "41ec555ee4d67a316267d1f035933cfccf3c032f",
+    "market_date": "20261204",
+    "manifest_sha256": "295917d393bbdc3e62365ffb3380761b2266382c24e23cfbc6ea1c5dadc3b825",
+    "feature_version": "eb7bfdce55bbdf6eae02a14990d2b8f975658c41dead158578f054fa7fa0bd9b"
+  },
+  "memberships": 3943,
+  "unique_stocks": 1559,
+  "categories": {
+    "WATCH": 3685,
+    "R&D": 104,
+    "CORE": 129,
+    "SUPPLY": 25
+  },
+  "statuses": {
+    "watch": 3685,
+    "provisional": 174,
+    "reference": 84
+  },
+  "theme_counts": {
+    "HBM": {
+      "WATCH": 153,
+      "SUPPLY": 4,
+      "R&D": 4,
+      "CORE": 2
+    },
+    "POWER_GRID": {
+      "WATCH": 34,
+      "R&D": 2,
+      "CORE": 6
+    },
+    "NUCLEAR": {
+      "WATCH": 73,
+      "CORE": 4,
+      "SUPPLY": 2
+    },
+    "SEMICON_FRONTEND": {
+      "WATCH": 48,
+      "CORE": 6
+    },
+    "ROBOTICS": {
+      "WATCH": 121,
+      "CORE": 5,
+      "R&D": 6,
+      "SUPPLY": 1
+    },
+    "NETWORK_SECURITY": {
+      "WATCH": 64,
+      "CORE": 5,
+      "R&D": 1
+    },
+    "PQC": {
+      "WATCH": 21,
+      "CORE": 7
+    },
+    "DEFENSE": {
+      "WATCH": 184,
+      "R&D": 5,
+      "CORE": 9,
+      "SUPPLY": 1
+    },
+    "SHIPBUILDING": {
+      "WATCH": 82,
+      "SUPPLY": 4,
+      "R&D": 3,
+      "CORE": 6
+    },
+    "SEMICON_BACKEND": {
+      "WATCH": 227,
+      "CORE": 15,
+      "R&D": 5
+    },
+    "SEMICON_MATERIALS": {
+      "CORE": 7,
+      "WATCH": 81
+    },
+    "PCB_SUBSTRATE": {
+      "WATCH": 54,
+      "CORE": 7,
+      "R&D": 1
+    },
+    "AI_DATACENTER": {
+      "WATCH": 292,
+      "CORE": 3,
+      "R&D": 5,
+      "SUPPLY": 4
+    },
+    "ESS": {
+      "WATCH": 277,
+      "R&D": 6,
+      "CORE": 7,
+      "SUPPLY": 3
+    },
+    "ADC": {
+      "WATCH": 54,
+      "R&D": 9
+    },
+    "K_BEAUTY": {
+      "WATCH": 174,
+      "CORE": 11,
+      "R&D": 3,
+      "SUPPLY": 2
+    },
+    "TEST_SOCKET": {
+      "CORE": 2,
+      "WATCH": 36
+    },
+    "GLASS_SUBSTRATE": {
+      "WATCH": 74,
+      "R&D": 4
+    },
+    "CXL": {
+      "WATCH": 12,
+      "R&D": 1
+    },
+    "FOUNDRY": {
+      "WATCH": 86,
+      "CORE": 3,
+      "R&D": 2
+    },
+    "OPTICAL_COMM": {
+      "WATCH": 104,
+      "R&D": 3,
+      "CORE": 2
+    },
+    "DC_COOLING": {
+      "WATCH": 43
+    },
+    "POWER_SEMICON": {
+      "WATCH": 81,
+      "R&D": 5,
+      "CORE": 1
+    },
+    "CABLE": {
+      "WATCH": 32,
+      "CORE": 1
+    },
+    "SMR": {
+      "WATCH": 54
+    },
+    "SOLAR": {
+      "WATCH": 225,
+      "CORE": 4,
+      "SUPPLY": 4,
+      "R&D": 5
+    },
+    "WIND": {
+      "WATCH": 113,
+      "CORE": 2,
+      "R&D": 6
+    },
+    "CATHODE": {
+      "WATCH": 91,
+      "CORE": 4,
+      "R&D": 4
+    },
+    "ANODE": {
+      "WATCH": 87,
+      "CORE": 2,
+      "R&D": 2
+    },
+    "ELECTROLYTE": {
+      "WATCH": 89,
+      "CORE": 1
+    },
+    "BIOSIMILAR": {
+      "WATCH": 118,
+      "R&D": 4
+    },
+    "OBESITY": {
+      "WATCH": 77,
+      "R&D": 3
+    },
+    "GENETIC_DIAG": {
+      "WATCH": 46,
+      "CORE": 5
+    },
+    "MEDICAL_AESTHETIC": {
+      "WATCH": 45,
+      "R&D": 6,
+      "CORE": 2
+    },
+    "HUMANOID": {
+      "R&D": 7,
+      "WATCH": 61
+    },
+    "ROBOT_REDUCER": {
+      "WATCH": 14
+    },
+    "SPACE_COMM": {
+      "WATCH": 58,
+      "R&D": 1
+    },
+    "CASINO": {
+      "WATCH": 9
+    },
+    "FOOD_EXPORT": {
+      "WATCH": 164,
+      "R&D": 1
+    },
+    "STO": {
+      "WATCH": 27
+    }
+  },
+  "new_pairs": 70,
+  "old_pairs_not_found": 1,
+  "seed_found": 83,
+  "seed_total": 84,
+  "reference_preserved": 84,
+  "transitions": {
+    "WATCH -> WATCH": 3604,
+    "WATCH -> R&D": 97,
+    "NEW -> WATCH": 70,
+    "R&D -> R&D": 7,
+    "WATCH -> CORE": 61,
+    "SUPPLY -> SUPPLY": 16,
+    "CORE -> CORE": 68,
+    "WATCH -> SUPPLY": 9,
+    "CORE -> WATCH": 8,
+    "R&D -> WATCH": 2,
+    "SUPPLY -> WATCH": 1
+  },
+  "features_complete": 2566,
+  "current_run_stats": {
+    "reused": 0,
+    "requests": 2566,
+    "new_success": 2566
+  }
+}
