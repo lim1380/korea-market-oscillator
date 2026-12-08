@@ -1,0 +1,231 @@
+name: Theme Auto V3 Feature Store
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'collect: missing reports only / rescore: offline'
+        required: true
+        type: choice
+        options: [collect, rescore]
+        default: collect
+      previous_run_id:
+        description: 'Previous V3 run ID; blank for first run'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: theme-auto-classification
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 41ec555ee4d67a316267d1f035933cfccf3c032f
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: v3-code
+          sparse-checkout: scripts/theme_auto_v3.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify input settings and engine
+        env:
+          MODE: ${{ inputs.mode }}
+          PREVIOUS: ${{ inputs.previous_run_id }}
+        run: |
+          if [[ -n "$PREVIOUS" && ! "$PREVIOUS" =~ ^[0-9]+$ ]]; then exit 1; fi
+          if [[ "$MODE" == rescore && -z "$PREVIOUS" ]]; then exit 1; fi
+          cp v3-code/scripts/theme_auto_v3.py scripts/
+          python scripts/theme_auto.py selftest
+          python scripts/theme_auto_v3.py selftest
+
+      - name: Restore original manifest
+        if: ${{ inputs.previous_run_id == '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-source-discovery
+          path: theme_source_output/
+          github-token: ${{ github.token }}
+          run-id: '47756793287'
+
+      - name: Restore original V2 data
+        if: ${{ inputs.previous_run_id == '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-v2-results
+          path: v2_results/
+          github-token: ${{ github.token }}
+          run-id: '47983617934'
+
+      - name: Restore V3 input snapshot
+        if: ${{ inputs.previous_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-feature-inputs
+          path: .
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.previous_run_id }}
+
+      - name: Validate exact baseline
+        run: |
+          PYTHONPATH=scripts python -c 'import theme_auto_v3 as v; print(v.inputs()[2])'
+
+      - name: Save reusable input snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: theme-feature-inputs
+          path: |
+            theme_source_output/report_manifest.csv
+            theme_source_output/summary.json
+            v2_results/theme_memberships_v2.csv
+            v2_results/summary.json
+          retention-days: 90
+
+  collect:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 41ec555ee4d67a316267d1f035933cfccf3c032f
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: v3-code
+          sparse-checkout: scripts/theme_auto_v3.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: theme-feature-inputs
+          path: .
+
+      - name: Locate previous shard
+        id: previous
+        if: ${{ inputs.previous_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ inputs.previous_run_id }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          names=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$PREVIOUS/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name')
+
+          if grep -Fxq "theme-features-$SHARD" <<< "$names"; then
+            echo 'exists=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'exists=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore previous feature checkpoint
+        if: ${{ steps.previous.outputs.exists == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-features-${{ matrix.shard }}
+          path: previous_features/
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.previous_run_id }}
+
+      - name: Collect missing features or rescore offline
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          MODE: ${{ inputs.mode }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          cp v3-code/scripts/theme_auto_v3.py scripts/
+          python scripts/theme_auto_v3.py collect --shard "$SHARD" --mode "$MODE"
+
+      - name: Save reusable feature shard
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: theme-features-${{ matrix.shard }}
+          path: theme_feature_shard/
+          retention-days: 90
+          if-no-files-found: warn
+
+  merge:
+    needs: [prepare, collect]
+    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 41ec555ee4d67a316267d1f035933cfccf3c032f
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: v3-code
+          sparse-checkout: scripts/theme_auto_v3.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: theme-feature-inputs
+          path: .
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: theme-features-*
+          path: feature_shards/
+
+      - name: Merge and score feature records
+        run: |
+          cp v3-code/scripts/theme_auto_v3.py scripts/
+          python scripts/theme_auto_v3.py merge
+
+      - name: Show summary
+        if: always()
+        run: |
+          for f in theme_feature_output/coverage.json theme_feature_output/summary.json; do
+            if [ -f "$f" ]; then
+              cat "$f"
+              echo >> "$GITHUB_STEP_SUMMARY"
+              echo '```json' >> "$GITHUB_STEP_SUMMARY"
+              cat "$f" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+      - name: Save V3 result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: theme-v3-results
+          path: theme_feature_output/
+          retention-days: 90
+          if-no-files-found: warn
