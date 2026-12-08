@@ -1,0 +1,113 @@
+name: Theme Auto Evidence Audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      previous_audit_run_id:
+        description: '이전 검증 Run ID (최초 실행은 공란)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: theme-auto-classification
+  cancel-in-progress: false
+
+jobs:
+
+  audit:
+    name: Audit theme classification evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+
+      - name: Restore verified classification engine
+        uses: actions/checkout@v4
+        with:
+          ref: 41ec555ee4d67a316267d1f035933cfccf3c032f
+
+      - name: Checkout audit script
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: audit-code
+          sparse-checkout: scripts/theme_auto_audit.py
+          sparse-checkout-cone-mode: false
+
+      - name: Install audit script
+        run: |
+          cp audit-code/scripts/theme_auto_audit.py \
+            scripts/theme_auto_audit.py
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run classification regression tests
+        run: |
+          python scripts/theme_auto.py selftest
+          python scripts/theme_auto_audit.py selftest
+
+      - name: Restore verified source manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-source-discovery
+          path: theme_source_output/
+          github-token: ${{ github.token }}
+          run-id: '47756793287'
+
+      - name: Restore complete classification results
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-auto-results
+          path: base_results/
+          github-token: ${{ github.token }}
+          run-id: '47953583949'
+
+      - name: Restore previous audit checkpoint
+        if: ${{ inputs.previous_audit_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: theme-audit-results
+          path: previous_audit/
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.previous_audit_run_id }}
+
+      - name: Audit representative company reports
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+        run: |
+          python scripts/theme_auto_audit.py
+
+      - name: Show audit summary
+        if: always()
+        run: |
+          if [ -f theme_audit_output/summary.json ]; then
+
+            cat theme_audit_output/summary.json
+
+            echo "## Theme evidence audit" \
+              >> "$GITHUB_STEP_SUMMARY"
+
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"
+
+            cat theme_audit_output/summary.json \
+              >> "$GITHUB_STEP_SUMMARY"
+
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Save audit results and checkpoint
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: theme-audit-results
+          path: theme_audit_output/
+          retention-days: 30
+          if-no-files-found: warn
