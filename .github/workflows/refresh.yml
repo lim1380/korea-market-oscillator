@@ -87,7 +87,46 @@ jobs:
 
       - name: Validate raw stock snapshots
         run: python scripts/validate_stock_snapshots.py
+      - name: Restore persistent theme snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
 
+          if [[ -e theme-store ]]; then
+            echo "::error::Unexpected existing theme-store directory"
+            exit 1
+          fi
+
+          if git fetch --depth=1 origin refs/heads/theme-feature-store; then
+
+            theme_commit=$(git rev-parse FETCH_HEAD)
+
+            snapshot_dir=$(mktemp -d "$RUNNER_TEMP/theme-snapshot.XXXXXX")
+
+            git archive "$theme_commit" \
+              state.json.gz \
+              theme_memberships.csv \
+              summary.json \
+              | tar -x -C "$snapshot_dir"
+
+            test -s "$snapshot_dir/state.json.gz"
+            test -s "$snapshot_dir/theme_memberships.csv"
+            test -s "$snapshot_dir/summary.json"
+
+            mkdir -p theme-store
+
+            cp "$snapshot_dir/state.json.gz" theme-store/
+            cp "$snapshot_dir/theme_memberships.csv" theme-store/
+            cp "$snapshot_dir/summary.json" theme-store/
+
+            echo "Theme snapshot commit: $theme_commit"
+            echo "Theme snapshot restore: PASS"
+
+          else
+
+            echo "::warning::Theme snapshot unavailable; preserving core dashboard build"
+
+          fi
       - name: Check dashboard build fingerprint
         id: build_gate
         shell: bash
