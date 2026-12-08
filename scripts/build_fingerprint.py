@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 import numpy as np
 import pandas as pd
+from theme_dashboard import snapshot_signature
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / 'data/v2'
@@ -37,6 +38,21 @@ def fingerprint():
     ))
 
     digest.update(context.encode('utf-8') + b'\n')
+    # Include the published theme snapshot.
+    # Pending recovery files are not published data.
+
+    theme_signature = (
+        snapshot_signature()
+        or 'unavailable'
+    )
+
+    digest.update(
+        (
+            'theme_snapshot\0'
+            + theme_signature
+            + '\n'
+        ).encode('utf-8')
+    )
 
     for p in sorted(
         files,
