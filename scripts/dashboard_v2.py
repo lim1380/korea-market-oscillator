@@ -19,6 +19,7 @@ from sector_mapping import load_sector_mapping
 from sector_periods import build_sector_periods
 from sector_rotation import build_sector_rotation
 from sector_breadth_changes import build_breadth_changes
+from theme_dashboard import build_dashboard_themes
 from sector_breadth import (
     build_breadth_flags,
     build_sector_breadth
@@ -1102,10 +1103,24 @@ def build():
         'groups',
         flush=True
     )
+    # STEP 8-F-5: Theme dashboard integration.
+
+    themes = build_dashboard_themes(
+        stocks,
+        adj,
+        unknown,
+        volume,
+        value,
+        rs_benchmark,
+        scale,
+        known,
+        ah,
+        al
+    )
     groups.sort(key=lambda x:x['mean_rs'] or -1,reverse=True)
     hst=[{'date':d,'fear':nullable(fear.loc[d],1),'kospi':nullable(idx.loc[d])} for d in dates]
     now=dt.datetime.now(KST);today=now.strftime('%Y%m%d');age=(now.date()-end).days
-    dump(WEB/'dashboard.json',{'date':last,'updated':now.isoformat(timespec='seconds'),'stale':age>4,'today_pending':today>last and now.weekday()<5,'sessions':n,'total':len(stocks),'markets':{m:sum(s['market']==m for s in stocks) for m in MARKETS},'ranked':sum(s['rs'] is not None for s in stocks),'verified_classification':sum(s['class_source']=='KRX 종목기본정보' for s in stocks),'passed':len(curr),'fear':nullable(fear.iloc[-1],1),'fear_1w':nullable(fear.iloc[-6],1) if n>=6 else None,'fear_1m':nullable(fear.iloc[-22],1) if n>=22 else None,'fear_1y_avg':nullable(fear.iloc[-252:].mean(),1) if fear.iloc[-252:].notna().sum()==252 else None,'components':components,'data_freshness':freshness,'market_sentiment':market_sentiment,'history':hst,'stocks':stocks,'rs_change_dates':rs_change_dates,'sectors':groups,'new':sorted(curr-prev_list) if has_prev else [],'removed':sorted(prev_list-curr) if has_prev else [],'comparison_ready':has_prev,'comparison_date':old.get('prior_date') if old.get('date')==last else old.get('date'),'source':'한국거래소 통계정보 / 한국은행 ECOS','method':'RS 자체 가중 수익률 백분위, VCP 자동 후보 탐지, 기준가 기반 추정 수정주가. 외국인 수급 대신 20일 상승·하락 확산도 사용. 종목별 이력 부족/기업행사 미확인 시 제외. 과거 보통주 분류는 현재 정보 기준 일부 추정.'})
+    dump(WEB/'dashboard.json',{'date':last,'updated':now.isoformat(timespec='seconds'),'stale':age>4,'today_pending':today>last and now.weekday()<5,'sessions':n,'total':len(stocks),'markets':{m:sum(s['market']==m for s in stocks) for m in MARKETS},'ranked':sum(s['rs'] is not None for s in stocks),'verified_classification':sum(s['class_source']=='KRX 종목기본정보' for s in stocks),'passed':len(curr),'fear':nullable(fear.iloc[-1],1),'fear_1w':nullable(fear.iloc[-6],1) if n>=6 else None,'fear_1m':nullable(fear.iloc[-22],1) if n>=22 else None,'fear_1y_avg':nullable(fear.iloc[-252:].mean(),1) if fear.iloc[-252:].notna().sum()==252 else None,'components':components,'data_freshness':freshness,'market_sentiment':market_sentiment,'history':hst,'stocks':stocks,'rs_change_dates':rs_change_dates,'sectors':groups,'themes':themes,'new':sorted(curr-prev_list) if has_prev else [],'removed':sorted(prev_list-curr) if has_prev else [],'comparison_ready':has_prev,'comparison_date':old.get('prior_date') if old.get('date')==last else old.get('date'),'source':'한국거래소 통계정보 / 한국은행 ECOS','method':'RS 자체 가중 수익률 백분위, VCP 자동 후보 탐지, 기준가 기반 추정 수정주가. 외국인 수급 대신 20일 상승·하락 확산도 사용. 종목별 이력 부족/기업행사 미확인 시 제외. 과거 보통주 분류는 현재 정보 기준 일부 추정.'})
     print('Build complete:',last,n,'sessions',len(stocks),'stocks',len(curr),'passed',flush=True)
 
 if __name__=='__main__':
