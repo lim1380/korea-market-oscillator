@@ -27,11 +27,14 @@ jobs:
     timeout-minutes: 110
 
     env:
-      THEME_STORE_DIR: ${{ runner.temp }}/theme-store
       THEME_SCHEDULED: ${{ github.event_name == 'schedule' }}
       MODE: ${{ github.event_name == 'schedule' && 'refresh' || inputs.mode }}
 
     steps:
+
+      - name: Initialize theme storage path
+        run: |
+          echo "THEME_STORE_DIR=${RUNNER_TEMP}/theme-store" >> "$GITHUB_ENV"
 
       - name: Checkout latest market data and engine
         uses: actions/checkout@v4
