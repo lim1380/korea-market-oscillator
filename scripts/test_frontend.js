@@ -1113,3 +1113,253 @@ console.log(
   );
 
 })();
+
+// STEP 8-G — Leadership screener regression.
+(function testLeaderToolsUI(){
+
+  const context=vm.createContext({});
+
+  vm.runInContext(
+    fs.readFileSync(
+      path.join(web,'leader-tools-ui.js'),
+      'utf8'
+    ),
+    context
+  );
+
+  const ui=context.LeaderToolsUI;
+
+  assert.ok(ui);
+
+  assert.match(
+    html,
+    /id="leaderScreener"/
+  );
+
+  assert.match(
+    html,
+    /<script src="leader-tools-ui\.js"><\/script>/
+  );
+
+  assert.match(
+    html,
+    /LeaderToolsUI\.render\(d\)/
+  );
+
+  const group=()=>{
+
+    const q={
+      rs:90,
+      eligible:true,
+      coverage_pct:100
+    };
+
+    const metric=pct=>({
+      pct,
+      coverage_pct:100
+    });
+
+    return {
+      sector:'A',
+      active_count:5,
+
+      periods:{
+        '1m':{...q}
+      },
+
+      rotation:{
+        '5':{
+          delta:{'1m':20},
+          prior:{
+            periods:{'1m':{...q}}
+          }
+        },
+        '21':{
+          delta:{'1m':10},
+          prior:{
+            periods:{'1m':{...q}}
+          }
+        }
+      },
+
+      breadth:{
+        metrics:{
+          rs80:metric(60),
+          above_ma50:metric(70)
+        },
+        vcp_ready_count:0
+      },
+
+      breadth_changes:{
+        '5':{
+          delta_pp:{rs80:12},
+          prior:{
+            metrics:{rs80:metric(48)}
+          }
+        },
+        '21':{
+          delta_pp:{rs80:8},
+          prior:{
+            metrics:{rs80:metric(52)}
+          }
+        }
+      },
+
+      turnover:{
+        ratio_5_20:1.4,
+        share_delta_pp:0.4,
+        recent5:{
+          share_pct:2,
+          coverage_pct:100
+        },
+        prior20:{
+          coverage_pct:100
+        }
+      }
+    };
+  };
+
+  const g=group();
+  const before=JSON.stringify(g);
+
+  const a=ui.evaluate(g,'1m');
+
+  assert.equal(a.score,76);
+  assert.equal(a.state,'주도');
+  assert.equal(a.flow,true);
+  assert.equal(a.vcp,0);
+
+  assert.equal(
+    JSON.stringify(g),
+    before
+  );
+
+  const emerging=group();
+
+  emerging.periods['1m'].rs=60;
+
+  assert.equal(
+    ui.evaluate(emerging,'1m').state,
+    '부상'
+  );
+
+  const fading=group();
+
+  fading.rotation['5'].delta['1m']=-10;
+
+  fading.breadth_changes['5']
+    .delta_pp.rs80=-5;
+
+  assert.equal(
+    ui.evaluate(fading,'1m').state,
+    '둔화'
+  );
+
+  assert.equal(
+    ui.evaluate(g,'1m',10).score,
+    null
+  );
+
+  assert.equal(
+    ui.evaluate(g,'3m').score,
+    null
+  );
+
+  const missing=group();
+
+  missing.turnover.ratio_5_20=null;
+
+  assert.equal(
+    ui.evaluate(missing,'1m').score,
+    null
+  );
+
+  const zero=group();
+
+  zero.turnover.ratio_5_20=0;
+
+  assert.equal(
+    ui.evaluate(zero,'1m').score,
+    62
+  );
+
+  assert.equal(
+    ui.evaluate(zero,'1m').flow,
+    false
+  );
+
+  const low=group();
+
+  low.turnover.prior20.coverage_pct=50;
+
+  assert.equal(
+    ui.evaluate(low,'1m').reason,
+    '유효율 부족'
+  );
+
+  assert.equal(
+    ui.evaluate(low,'1m').score,
+    null
+  );
+
+  const ranked=[
+    {id:'B',score:null},
+    {id:'A',score:76},
+    {id:'C',score:0}
+  ];
+
+  const ids=rows=>
+    Array.from(rows,r=>r.id);
+
+  assert.deepEqual(
+    ids(ui.sortRows(ranked,'score',true)),
+    ['A','C','B']
+  );
+
+  assert.deepEqual(
+    ids(ui.sortRows(ranked,'score',false)),
+    ['C','A','B']
+  );
+
+  assert.deepEqual(
+    ids(ranked),
+    ['B','A','C']
+  );
+
+  const d={
+    sectors:[g],
+    themes:{
+      status:'ready',
+      scopes:{
+        active:[g]
+      }
+    }
+  };
+
+  assert.equal(
+    ui.screen(d,'sector','active','1m').length,
+    1
+  );
+
+  assert.equal(
+    ui.screen(d,'theme','active','1m').length,
+    1
+  );
+
+  assert.equal(
+    ui.screen(d,'theme','core','1m').length,
+    0
+  );
+
+  d.themes.status='unavailable';
+
+  assert.equal(
+    ui.screen(d,'theme','active','1m').length,
+    0
+  );
+
+  console.log(
+    'Leadership screener regression: PASS'
+  );
+
+})();
