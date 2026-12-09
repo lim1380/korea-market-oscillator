@@ -1363,3 +1363,206 @@ console.log(
   );
 
 })();
+
+// STEP 8-H — Rotation matrix regression.
+(function testRotationToolsUI(){
+
+  const context=vm.createContext({});
+
+  vm.runInContext(
+    fs.readFileSync(
+      path.join(web,'rotation-tools-ui.js'),
+      'utf8'
+    ),
+    context
+  );
+
+  const ui=context.RotationToolsUI;
+
+  assert.match(
+    html,
+    /id="rotationMatrix"/
+  );
+
+  assert.match(
+    html,
+    /<script src="rotation-tools-ui\.js"><\/script>/
+  );
+
+  assert.match(
+    html,
+    /RotationToolsUI\.render\(d\)/
+  );
+
+  const q=rs=>({
+    rs,
+    eligible:true,
+    coverage_pct:100
+  });
+
+  const snap=rs=>({
+    active_count:5,
+    periods:{
+      '1m':q(rs)
+    }
+  });
+
+  const g={
+    sector:'TEST',
+
+    ...snap(80),
+
+    rotation:{
+      '5':{
+        date:'20261201',
+        prior:snap(65)
+      },
+      '21':{
+        date:'20261109',
+        prior:snap(40)
+      }
+    },
+
+    turnover:{
+      recent5:{
+        coverage_pct:100,
+        share_pct:0
+      },
+      prior20:{
+        coverage_pct:100
+      },
+      ratio_5_20:1.5,
+      share_delta_pp:.2
+    }
+  };
+
+  const d={
+    date:'20261208',
+    sectors:[g],
+    themes:{
+      status:'ready',
+      scopes:{
+        active:[g]
+      }
+    }
+  };
+
+  const before=JSON.stringify(d);
+
+  const get=(lag='5',min=3,cov=70)=>
+    ui.collect(
+      d,
+      'sector',
+      'active',
+      '1m',
+      lag,
+      min,
+      cov
+    )[0];
+
+  assert.equal(get().delta,15);
+
+  assert.equal(get('21').delta,40);
+
+  assert.equal(get().rs5,65);
+
+  assert.equal(get().rs21,40);
+
+  assert.equal(get().share,0);
+
+  assert.equal(get().state,'주도');
+
+  assert.equal(
+    ui.quadrant(49,1),
+    '부상'
+  );
+
+  assert.equal(
+    ui.quadrant(50,-1),
+    '둔화'
+  );
+
+  assert.equal(
+    ui.quadrant(49,-1),
+    '약세'
+  );
+
+  assert.equal(
+    ui.quadrant(99,0),
+    '보합'
+  );
+
+  assert.equal(
+    ui.quadrant(null,0),
+    '산출 제외'
+  );
+
+  assert.equal(
+    get('5',10).delta,
+    null
+  );
+
+  assert.equal(
+    JSON.stringify(d),
+    before
+  );
+
+  g.rotation['5']
+    .prior.periods['1m']
+    .coverage_pct=50;
+
+  assert.equal(
+    get().delta,
+    null
+  );
+
+  assert.equal(
+    get('21').delta,
+    40
+  );
+
+  assert.equal(
+    get('21').rs5,
+    null
+  );
+
+  g.turnover.recent5.coverage_pct=50;
+
+  assert.equal(
+    get('21').share,
+    null
+  );
+
+  assert.equal(
+    get('21').ratio,
+    null
+  );
+
+  assert.equal(
+    ui.collect(
+      d,'theme','active','1m','21'
+    ).length,
+    1
+  );
+
+  assert.equal(
+    ui.collect(
+      d,'theme','core','1m','21'
+    ).length,
+    0
+  );
+
+  d.themes.status='unavailable';
+
+  assert.equal(
+    ui.collect(
+      d,'theme','active','1m','21'
+    ).length,
+    0
+  );
+
+  console.log(
+    'Rotation matrix regression: PASS'
+  );
+
+})();
