@@ -1,5 +1,5 @@
 {
-  "market_date": "20261207",
+  "market_date": "20261208",
   "features_complete": 2566,
   "memberships": 3943,
   "categories": {
@@ -10,13 +10,13 @@
   },
   "source_statuses": {
     "ready": 2566,
-    "excluded": 202,
+    "excluded": 200,
     "no_periodic_report": 4
   },
   "reference_archive": 84,
   "references_active": 84,
   "reference_review_due": 1,
-  "reused": 2566,
-  "new_success": 0,
-  "api_calls": 2
+  "reused": 2565,
+  "new_success": 1,
+  "api_calls": 3
 }
