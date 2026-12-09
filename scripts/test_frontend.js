@@ -871,3 +871,147 @@ console.log(
     'Sector breadth UI regression: PASS'
   );
 })();
+
+// STEP 8-F-5-C — Theme UI regression tests.
+(function testThemeToolsUI(){
+  const context=vm.createContext({});
+
+  vm.runInContext(
+    fs.readFileSync(
+      path.join(web,'theme-tools-ui.js'),
+      'utf8'
+    ),
+    context
+  );
+
+  const ui=context.ThemeToolsUI;
+
+  assert.ok(ui);
+  assert.match(html,/id="themeAnalytics"/);
+  assert.match(
+    html,
+    /<script src="theme-tools-ui\.js"><\/script>/
+  );
+  assert.match(html,/ThemeToolsUI\.render\(d\)/);
+
+  const a={
+    theme_id:'A',
+    theme_name:'A',
+    member_count:2,
+    active_count:2,
+    periods:{
+      '1m':{
+        rs:90,
+        return_pct:12,
+        coverage_pct:100
+      }
+    },
+    rotation:{
+      '5':{delta:{'1m':-5}},
+      '21':{delta:{'1m':10}}
+    },
+    turnover:{
+      today:{value_eok:123,share_pct:2},
+      recent5:{share_pct:3},
+      ratio_5_20:1.5,
+      share_delta_pp:0.5
+    },
+    breadth:{
+      metrics:{
+        rs80:{pct:0},
+        vcp_ready:{pct:50}
+      }
+    },
+    breadth_changes:{
+      '5':{delta_pp:{rs80:-10}},
+      '21':{delta_pp:{rs80:20}}
+    }
+  };
+
+  const b={
+    theme_id:'B',
+    theme_name:'B',
+    periods:{'1m':{rs:30}}
+  };
+
+  const missing={
+    theme_id:'M',
+    theme_name:'Missing'
+  };
+
+  const input=[b,missing,a];
+  const keys=rows=>
+    Array.from(rows,r=>r.theme_id);
+
+  const get=(view,p,lag,k)=>
+    ui.columns(view,p,lag)
+      .find(c=>c[0]===k)[2];
+
+  const rs=get('strength','1m','5','rs');
+
+  assert.deepEqual(
+    keys(ui.sortRows(input,rs,true)),
+    ['A','B','M']
+  );
+
+  assert.deepEqual(
+    keys(ui.sortRows(input,rs,false)),
+    ['B','A','M']
+  );
+
+  assert.deepEqual(keys(input),['B','M','A']);
+
+  assert.equal(
+    get('strength','3m','5','rs')(a),
+    undefined
+  );
+
+  assert.equal(
+    get('strength','1m','5','return')(a),12
+  );
+
+  assert.equal(
+    get('strength','1m','5','delta5')(a),-5
+  );
+
+  assert.equal(
+    get('strength','1m','5','delta21')(a),10
+  );
+
+  assert.equal(
+    get('strength','1m','5','ratio')(a),1.5
+  );
+
+  assert.equal(
+    get('strength','1m','5','shareDelta')(a),0.5
+  );
+
+  assert.equal(
+    ui.columns('breadth','1m','5').length,17
+  );
+
+  assert.equal(
+    get('breadth','1m','5','b_rs80')(a),0
+  );
+
+  assert.equal(
+    get('breadth','1m','5','b_vcp_ready')(a),50
+  );
+
+  assert.equal(
+    get('breadth','1m','5','d_rs80')(a),-10
+  );
+
+  assert.equal(
+    get('breadth','1m','21','d_rs80')(a),20
+  );
+
+  assert.equal(ui.num(null,1,'%'),'—');
+  assert.equal(ui.num(0,1,'%'),'0.0%');
+  assert.equal(ui.num(-10,1,'%p',true),'-10.0%p');
+  assert.equal(ui.num(10,1,'%p',true),'+10.0%p');
+
+  console.log(
+    'Theme tools UI regression: PASS'
+  );
+})();
