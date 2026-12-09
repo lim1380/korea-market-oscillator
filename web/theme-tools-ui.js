@@ -43,6 +43,297 @@
       return (desc?-cmp:cmp)||String(a.theme_id).localeCompare(String(b.theme_id));
     });
   }
+  // STEP 8-F-5-D: join theme membership to stock data.
+  function memberRows(d,g){
+    const byKey=new Map((d.stocks||[]).map(s=>[s.key,s]));
+    const roles=new Map();
+
+    for(const [scope,role] of [
+      ['all','WATCH'],
+      ['rd','R&D'],
+      ['supply','SUPPLY'],
+      ['core','CORE']
+    ]){
+      const group=d.themes?.scopes?.[scope]?.find(
+        x=>x.theme_id===g.theme_id
+      );
+
+      for(const key of group?.member_keys||[])
+        roles.set(key,role);
+    }
+
+    return [...new Set(g.member_keys||[])]
+      .filter(key=>byKey.has(key))
+      .map(key=>({
+        stock:byKey.get(key),
+        role:roles.get(key)||'—'
+      }));
+  }
+
+  function sortMembers(rows,get,desc){
+    return [...rows].sort((a,b)=>{
+      const x=get(a),y=get(b);
+      const valid=v=>finite(v)||typeof v==='string';
+      const tie=()=>a.stock.key.localeCompare(b.stock.key);
+
+      if(!valid(x)&&!valid(y))return tie();
+      if(!valid(x))return 1;
+      if(!valid(y))return -1;
+
+      const c=finite(x)&&finite(y)
+        ?x-y
+        :String(x).localeCompare(String(y),'ko');
+
+      return (desc?-c:c)||tie();
+    });
+  }
+
+  function renderMembers(panel,d,g,scope,period){
+    const make=(tag,txt,cl)=>{
+      const n=document.createElement(tag);
+      if(txt!=null)n.textContent=txt;
+      if(cl)n.className=cl;
+      return n;
+    };
+
+    panel.replaceChildren();
+
+    if(!g){
+      panel.append(make(
+        'div',
+        '위 표에서 테마명을 클릭하면 구성종목이 표시됩니다.',
+        'sub'
+      ));
+      return;
+    }
+
+    const rows=memberRows(d,g);
+
+    const cols=[
+      ['name','종목',r=>r.stock.name],
+      ['code','코드',r=>r.stock.code],
+      ['market','시장',r=>r.stock.market],
+      ['role','분류',r=>r.role],
+      ['rs','종합 RS',r=>r.stock.rs],
+
+      ...periods.map(p=>[
+        'rs_'+p,
+        'RS '+p.toUpperCase(),
+        r=>r.stock['rs_'+p]
+      ]),
+
+      ['d5','종합 RS Δ5일',r=>r.stock.rs_delta_5,0,'p',true],
+      ['d21','종합 RS Δ21일',r=>r.stock.rs_delta_21,0,'p',true],
+      ['close','종가',r=>r.stock.close,0,'원'],
+      ['pct','등락률',r=>r.stock.pct,2,'%',true],
+      ['value','거래대금',r=>r.stock.value,0,'억'],
+      ['cap','시가총액',r=>r.stock.cap,0,'억'],
+      ['vcp','VCP V2 상태',r=>r.stock.vcp_state?.status],
+      ['score','VCP 점수',r=>r.stock.vcp_score?.total,1]
+    ];
+
+    let sort='rs_'+period,desc=true,page=0;
+    const size=50;
+
+    const scopeLabel=
+      scopes.find(x=>x[0]===scope)?.[1]||scope;
+
+    panel.append(make(
+      'h3',
+      g.theme_name+' · 구성종목'
+    ));
+
+    panel.append(make(
+      'div',
+      `${scopeLabel} · ${rows.length}/${g.member_count}개 · 종목명 클릭: 기존 차트`,
+      'sub'
+    ));
+
+    const filters=make('div',null,'filters');
+    const search=make('input');
+
+    search.type='search';
+    search.placeholder='구성종목명 / 코드';
+    search.setAttribute('aria-label','테마 구성종목 검색');
+
+    filters.append(search);
+    panel.append(filters);
+
+    const wrap=make('div',null,'tablewrap');
+    const table=make('table');
+
+    table.setAttribute('aria-label','테마 구성종목');
+
+    const head=make('thead');
+    const body=make('tbody');
+
+    table.append(head,body);
+    wrap.append(table);
+    panel.append(wrap);
+
+    const pager=make('div',null,'pager');
+    const info=make('span',null,'sub');
+    const nav=make('div');
+    const prev=make('button','이전');
+    const next=make('button','다음');
+
+    prev.type=next.type='button';
+
+    nav.append(prev,next);
+    pager.append(info,nav);
+    panel.append(pager);
+
+    function draw(){
+      const q=search.value.trim().toLowerCase();
+
+      const list=rows.filter(r=>
+        `${r.stock.name} ${r.stock.code}`
+          .toLowerCase().includes(q)
+      );
+
+      const ordered=sortMembers(
+        list,
+        cols.find(c=>c[0]===sort)[2],
+        desc
+      );
+
+      const pages=Math.max(
+        1,
+        Math.ceil(ordered.length/size)
+      );
+
+      page=Math.min(page,pages-1);
+
+      const hr=make('tr');
+
+      for(const [key,label] of cols){
+        const th=make('th');
+
+        th.scope='col';
+
+        th.setAttribute(
+          'aria-sort',
+          sort===key
+            ?(desc?'descending':'ascending')
+            :'none'
+        );
+
+        const b=make(
+          'button',
+          label+(sort===key?(desc?' ▼':' ▲'):'')
+        );
+
+        b.type='button';
+
+        b.style.cssText=
+          'background:none;border:0;padding:0;color:inherit;font:inherit';
+
+        b.onclick=()=>{
+          desc=sort===key
+            ?!desc
+            :!['name','code','market','role','vcp'].includes(key);
+
+          sort=key;
+          page=0;
+          draw();
+        };
+
+        th.append(b);
+        hr.append(th);
+      }
+
+      head.replaceChildren(hr);
+      body.replaceChildren();
+
+      for(const r of ordered.slice(
+        page*size,
+        (page+1)*size
+      )){
+        const tr=make('tr');
+
+        tr.dataset.memberKey=r.stock.key;
+
+        for(const [
+          key,,get,digits,suffix,signed
+        ] of cols){
+
+          const v=get(r);
+          const td=make('td');
+
+          if(key==='name'){
+            const b=make('button',v);
+
+            b.type='button';
+            b.dataset.memberChart=r.stock.key;
+
+            b.onclick=()=>{
+              if(typeof global.selectStock==='function')
+                global.selectStock(r.stock);
+            };
+
+            td.append(b);
+
+            if(!r.stock.active)
+              td.append(make('small',' · 무거래','sub'));
+
+          }else{
+
+            td.textContent=typeof v==='string'
+              ?v
+              :num(v,digits,suffix,signed);
+
+            if(signed&&finite(v))
+              td.className=v>0?'up':v<0?'down':'';
+
+            if(key==='vcp'&&v==='READY')
+              td.className='gold';
+          }
+
+          tr.append(td);
+        }
+
+        body.append(tr);
+      }
+
+      if(!ordered.length){
+        const tr=make('tr');
+        const td=make(
+          'td',
+          '조건에 맞는 구성종목이 없습니다.',
+          'empty'
+        );
+
+        td.colSpan=cols.length;
+        tr.append(td);
+        body.append(tr);
+      }
+
+      info.textContent=
+        `${ordered.length}개 · ${page+1}/${pages} 페이지`;
+
+      prev.disabled=page===0;
+      next.disabled=page>=pages-1;
+    }
+
+    search.oninput=()=>{
+      page=0;
+      draw();
+    };
+
+    prev.onclick=()=>{
+      if(page>0){
+        page--;
+        draw();
+      }
+    };
+
+    next.onclick=()=>{
+      page++;
+      draw();
+    };
+
+    draw();
+  }
   function render(d){
     const root=document.getElementById('themeAnalytics');
     if(!root)return;
@@ -106,7 +397,18 @@
       for(const g of sortRows(list,order[2],state.desc)){
         const row=make('tr');row.style.cursor='default';row.dataset.themeId=g.theme_id;
         for(const [key,,get,digits,suffix,signed,metric] of cols){
-          const v=get(g),td=make('td',key==='theme'?v:num(v,digits,suffix,signed));
+          const v=get(g),td=make('td',key==='theme'?null:num(v,digits,suffix,signed));
+
+          if(key==='theme'){
+            const b=make('button',v);
+
+            b.type='button';
+            b.dataset.themeMembers=g.theme_id;
+
+            b.onclick=()=>showMembers(g.theme_id,true);
+
+            td.append(b);
+          }
           if(signed&&finite(v))td.className=v>0?'up':v<0?'down':'';
           if(key==='rs'&&finite(v)&&v>=80)td.className='gold';
           if(metric){const m=g.breadth?.metrics?.[metric];
@@ -118,7 +420,49 @@
       }
       if(!list.length){const tr=make('tr'),td=make('td','조건에 맞는 테마가 없습니다.','empty');td.colSpan=cols.length;tr.append(td);body.append(tr);}
     }
-    query.oninput=()=>{state.query=query.value;draw();};draw();
+    const members=make('div');
+
+    members.id='themeMembers';
+
+    root.append(members);
+
+    function showMembers(id,scroll=false){
+      root._themeMemberId=id;
+
+      const group=t.scopes[state.scope]?.find(
+        g=>g.theme_id===id
+      );
+
+      renderMembers(
+        members,
+        d,
+        group,
+        state.scope,
+        state.period
+      );
+
+      if(scroll)
+        members.scrollIntoView({
+          behavior:'smooth',
+          block:'nearest'
+        });
+    }
+
+    query.oninput=()=>{
+      state.query=query.value;
+      draw();
+    };
+
+    draw();
+
+    showMembers(root._themeMemberId);
   }
-  global.ThemeToolsUI={render,columns,sortRows,num};
+  global.ThemeToolsUI={
+    render,
+    columns,
+    sortRows,
+    num,
+    memberRows,
+    sortMembers
+  };
 })(typeof globalThis!=='undefined'?globalThis:window);
