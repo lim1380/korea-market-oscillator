@@ -165,3 +165,98 @@ jobs:
       - name: Mark incomplete collection for recovery
         if: ${{ steps.run.outputs.rc == '2' }}
         run: exit 1
+
+  notify-telegram:
+    needs: update
+    if: ${{ always() && needs.update.result == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Send theme update failure alert
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          import urllib.request
+          import urllib.error
+          from datetime import datetime, timezone, timedelta
+
+          token = os.environ.get(
+              "TELEGRAM_BOT_TOKEN", ""
+          ).strip()
+
+          chat_id = os.environ.get(
+              "TELEGRAM_CHAT_ID", ""
+          ).strip()
+
+          if not token or not chat_id:
+              raise SystemExit("Telegram secrets missing")
+
+          now = datetime.now(
+              timezone(timedelta(hours=9))
+          )
+
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          run_id = os.environ.get("GITHUB_RUN_ID", "")
+          run_number = os.environ.get("GITHUB_RUN_NUMBER", "")
+          event = os.environ.get("GITHUB_EVENT_NAME", "")
+
+          run_url = (
+              f"https://github.com/{repo}/actions/runs/{run_id}"
+          )
+
+          message = (
+              "🚨 오실레이터 테마 자동 갱신 실패\n\n"
+              f"발생 시각: {now:%Y-%m-%d %H:%M:%S} KST\n"
+              f"실행 번호: #{run_number}\n"
+              f"실행 유형: {event}\n\n"
+              "DART 공시 분석 또는 테마 저장 작업이 실패했습니다.\n"
+              "마지막 정상 테마 스냅샷 및 복구 상태를 확인하세요.\n\n"
+              f"▶ 실행 로그\n{run_url}"
+          )
+
+          payload = json.dumps({
+              "chat_id": chat_id,
+              "text": message
+          }).encode("utf-8")
+
+          request = urllib.request.Request(
+              f"https://api.telegram.org/bot{token}/sendMessage",
+              data=payload,
+              headers={
+                  "Content-Type": "application/json"
+              }
+          )
+
+          try:
+              with urllib.request.urlopen(
+                  request, timeout=30
+              ) as response:
+                  result = json.load(response)
+
+          except urllib.error.HTTPError as e:
+              raise SystemExit(
+                  f"Telegram HTTP error: {e.code}"
+              )
+
+          except Exception:
+              raise SystemExit(
+                  "Telegram connection failed"
+              )
+
+          if not result.get("ok"):
+              raise SystemExit(
+                  "Telegram theme alert failed"
+              )
+
+          print(
+              "Telegram theme failure alert sent successfully!"
+          )
+          PY
