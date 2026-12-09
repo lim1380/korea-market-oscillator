@@ -1015,3 +1015,101 @@ console.log(
     'Theme tools UI regression: PASS'
   );
 })();
+
+// STEP 8-F-5-D — Theme members regression tests.
+(function testThemeMembers(){
+
+  const context=vm.createContext({});
+
+  vm.runInContext(
+    fs.readFileSync(
+      path.join(web,'theme-tools-ui.js'),
+      'utf8'
+    ),
+    context
+  );
+
+  const ui=context.ThemeToolsUI;
+
+  const group=keys=>({
+    theme_id:'T',
+    member_keys:keys
+  });
+
+  const d={
+    stocks:[
+      {key:'A',rs_1m:99},
+      {key:'B',rs_1m:60},
+      {key:'C',rs_1m:0},
+      {key:'D',rs_1m:null}
+    ],
+
+    themes:{
+      scopes:{
+        active:[group(['A','B'])],
+        core:[group(['A'])],
+        supply:[group(['B'])],
+        rd:[group(['C'])],
+        all:[group(['A','B','C','D'])]
+      }
+    }
+  };
+
+  const rows=ui.memberRows(
+    d,
+    group(['D','B','C','A','A','missing'])
+  );
+
+  assert.equal(rows.length,4);
+
+  assert.deepEqual(
+    Array.from(rows,r=>r.role),
+    ['WATCH','SUPPLY','R&D','CORE']
+  );
+
+  const keys=r=>Array.from(r,x=>x.stock.key);
+  const get=r=>r.stock.rs_1m;
+
+  assert.deepEqual(
+    keys(ui.sortMembers(rows,get,true)),
+    ['A','B','C','D']
+  );
+
+  assert.deepEqual(
+    keys(ui.sortMembers(rows,get,false)),
+    ['C','B','A','D']
+  );
+
+  assert.deepEqual(
+    keys(rows),
+    ['D','B','C','A']
+  );
+
+  assert.equal(
+    ui.memberRows(d,group([])).length,
+    0
+  );
+
+  assert.equal(
+    ui.memberRows(
+      d,
+      d.themes.scopes.active[0]
+    ).length,
+    2
+  );
+
+  assert.equal(
+    rows.find(r=>r.stock.key==='A').stock,
+    d.stocks[0]
+  );
+
+  assert.match(
+    html,
+    /async function selectStock\(s\)/
+  );
+
+  console.log(
+    'Theme members regression: PASS'
+  );
+
+})();
