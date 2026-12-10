@@ -1,5 +1,6 @@
 import datetime as dt
 import hashlib
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -53,7 +54,18 @@ def fingerprint():
             + '\n'
         ).encode('utf-8')
     )
+    history_signature = os.environ.get(
+        'GROUP_HISTORY_SIGNATURE',
+        'unavailable'
+    )
 
+    digest.update(
+        (
+            'group_history\0'
+            + history_signature
+            + '\n'
+        ).encode('utf-8')
+    )
     for p in sorted(
         files,
         key=lambda x: x.relative_to(ROOT).as_posix()
