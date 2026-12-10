@@ -1,3 +1,4 @@
+
 import argparse
 import json
 from pathlib import Path
@@ -93,7 +94,36 @@ def load_history(root, classify):
     return dates,keys,raw
 
 
+def quality_mask(raw):
+    """Audit-equivalent row mask; absence is not an invalid-volume row."""
+    o,h,l,c,v,t = (raw[k] for k in
+                  ('open','high','low','close','volume','value'))
+    present = raw['ordinary'].notna()
+    positive = lambda x: np.isfinite(x) & (x > 0)
+    bad_active = ((v > 0) & (
+        ~(positive(o) & positive(h) & positive(l) & positive(c) & positive(t))
+        | (h < o) | (h < l) | (h < c)
+        | (l > o) | (l > c)))
+    return present & (~np.isfinite(v) | (v < 0) | bad_active)
+
+
+def quality_report(dates, keys, frames, bad):
+    """Preserve original values and identify exclusions without modifying files."""
+    rows = []
+    for i,k in zip(*np.where(bad)):
+        row = {'day':dates[i], 'key':keys[k]}
+        for field in FIELDS:
+            x = float(frames[field].iat[i,k])
+            row[field] = x if np.isfinite(x) else None
+        row['ordinary'] = bool(frames['ordinary'].iat[i,k] == 1)
+        row['rs_lookback_last_day'] = dates[min(i+252,len(dates)-1)]
+        row['vcp_lookback_last_day'] = dates[min(i+89,len(dates)-1)]
+        rows.append(row)
+    return rows
+
+
 def prepare(raw):
+    quality_bad = quality_mask(raw)
     c = raw['close'].where(raw['close']>0)
 
     prev = c.shift()
@@ -123,11 +153,11 @@ def prepare(raw):
     C = c/factor
 
     H = raw['high'].where(
-        raw['high']>0
+        (raw['high']>0) & ~quality_bad
     )/factor
 
     L = raw['low'].where(
-        raw['low']>0
+        (raw['low']>0) & ~quality_bad
     )/factor
 
     V = raw['volume']*factor
@@ -136,6 +166,7 @@ def prepare(raw):
         C=C,H=H,L=L,V=V,F=factor,
         known=known,
         unknown=unknown,
+        quality_bad=quality_bad,
         hi=H.rolling(
             252,min_periods=252
         ).max(),
@@ -167,6 +198,7 @@ def ranks_at(i, raw, a):
         np.isfinite(c[i-252:i+1]).all(axis=0)
         & (c[i-252:i+1]>0).all(axis=0)
         & ~a['unknown'][i-252:i+1].any(axis=0)
+        & ~a['quality_bad'][i-252:i+1].any(axis=0)
         & eligible
     )
 
@@ -304,7 +336,8 @@ def signals_at(i, dates, raw, a, legacy):
 
         sl = slice(i-89,i+1)
 
-        if a['known'][sl,k].any():
+        if (a['known'][sl,k].any()
+                or a['quality_bad'][sl,k].any()):
             continue
 
         hd = a['H'][sl,k]*f
@@ -382,6 +415,9 @@ def outcome(i,k,h,raw,a):
     if start>=n:
         return result('censored')
 
+    if a['quality_bad'][start,k]:
+        return result('data_quality_entry')
+
     entry=raw['open'][start,k]
 
     if not (
@@ -395,6 +431,9 @@ def outcome(i,k,h,raw,a):
         return result('censored')
 
     sl=slice(start,end+1)
+
+    if a['quality_bad'][sl,k].any():
+        return result('data_quality_path')
 
     if (
         a['known'][sl,k].any()
@@ -520,6 +559,13 @@ def summarize(events):
                         (status=='missing_path').sum()
                     ),
 
+                    data_quality_entry=int(
+                        (status=='data_quality_entry').sum()
+                    ),
+                    data_quality_path=int(
+                        (status=='data_quality_path').sum()
+                    ),
+
                     mean_pct=float(v.mean())
                         if len(v) else None,
 
@@ -565,6 +611,7 @@ def main():
         raise ValueError('253 sessions required')
 
     a=prepare(frames)
+    issues=quality_report(dates,keys,frames,a['quality_bad'])
 
     raw={
         k:v.to_numpy()
@@ -595,6 +642,11 @@ def main():
         encoding='utf-8-sig'
     )
 
+    (args.out/'ohlcv_quarantine.json').write_text(
+        json.dumps(issues,ensure_ascii=False,indent=2,allow_nan=False),
+        encoding='utf-8'
+    )
+
     meta=dict(
         first=dates[0],
         last=dates[-1],
@@ -606,7 +658,12 @@ def main():
         cost_each_side=COST,
         classification='historical name/code heuristic',
         entry='next session open; exit horizon session close',
-        exclusions='no entry, missing path, corporate actions, incomplete horizon',
+        exclusions='no entry, missing path, corporate actions, incomplete horizon, data quality entry/path',
+        quality_issue_count=len(issues),
+        quality_policy='No raw edits; exclude present invalid OHLCV rows from 253-session RS and VCP signals; classify affected fills and holding paths separately',
+        quality_scope='Historical VCP event study only; live dashboard unchanged',
+        quality_bias='Outcome exclusions are ex-post; requalification after a quality gap can begin a new cohort episode',
+        strict_pit_certified=False,
         dedup='first day of contiguous cohort membership',
         first_scan='first eligible signal day may be an already existing episode',
         note='Exploratory event study, not portfolio returns; overlapping observations'
