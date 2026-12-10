@@ -1,0 +1,104 @@
+name: Group Leader Alerts
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'preview = no send, test = test message, live = daily signals'
+        type: choice
+        options: [preview, test, live]
+        default: preview
+
+  workflow_run:
+    workflows: ['Group History Archive']
+    types: [completed]
+    branches: [main]
+
+  schedule:
+    - cron: '47 13 * * *'
+    - cron: '57 22 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: group-alert-state
+  cancel-in-progress: false
+
+jobs:
+  alerts:
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Check data publication permission
+        env:
+          APPROVED: ${{ vars.KRX_PUBLIC_DATA_APPROVED }}
+        run: test "$APPROVED" = true
+
+      - name: Restore immutable observations and alert state
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git fetch --no-tags --depth=1 origin \
+            refs/heads/group-history-store
+
+          git worktree add --detach \
+            "$RUNNER_TEMP/group-alert-observed" FETCH_HEAD
+
+          state="$RUNNER_TEMP/group-alert-state"
+
+          if git ls-remote --exit-code --heads origin refs/heads/group-alert-state; then
+
+            git fetch --no-tags --depth=1 origin \
+              refs/heads/group-alert-state
+
+            git worktree add --detach "$state" FETCH_HEAD
+
+          else
+
+            rc=$?
+
+            test "$rc" -eq 2
+
+            git worktree add --detach "$state" HEAD
+
+            git -C "$state" switch --orphan group-alert-state
+
+          fi
+
+          git -C "$state" config user.name \
+            'github-actions[bot]'
+
+          git -C "$state" config user.email \
+            '41898282+github-actions[bot]@users.noreply.github.com'
+
+      - name: Detect daily group changes and send alerts
+        env:
+          MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'live' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python3 scripts/group_leader_alerts.py \
+            --data data/v2 \
+            --observed "$RUNNER_TEMP/group-alert-observed" \
+            --state "$RUNNER_TEMP/group-alert-state" \
+            --report "$RUNNER_TEMP/group-leader-alert-report.json" \
+            --mode "$MODE"
+
+      - name: Upload full signal report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: group-leader-alert-report
+          path: ${{ runner.temp }}/group-leader-alert-report.json
+          retention-days: 30
+          if-no-files-found: warn
