@@ -1857,3 +1857,144 @@ console.log(
   );
 
 })();
+// STEP 9-E: Daily rotation trajectory regression.
+(function rotationHistoryRegression(){
+
+  const ui=require(
+    path.resolve(
+      web,
+      'group-rotation-history-ui.js'
+    )
+  );
+
+  assert.equal(
+    ui.quadrant(50,1),'주도'
+  );
+
+  assert.equal(
+    ui.quadrant(49,1),'부상'
+  );
+
+  assert.equal(
+    ui.quadrant(50,-1),'둔화'
+  );
+
+  assert.equal(
+    ui.quadrant(49,-1),'약세'
+  );
+
+  assert.equal(
+    ui.quadrant(50,0),'보합'
+  );
+
+  assert.equal(
+    ui.quadrant(null,1),'산출 제외'
+  );
+
+  const rows=[
+    [40,2],
+    [45,5],
+    null,
+    [60,-2],
+    [61,1],
+    [62,0],
+    [63,2]
+  ];
+
+  const sources=[
+    'R','R','M','R','O','O','C'
+  ];
+
+  const p=ui.points(
+    rows,
+    sources,
+    0,1,0,6,
+    'all'
+  );
+
+  assert.equal(
+    p.length,7
+  );
+
+  assert.equal(
+    p[2].rs,null
+  );
+
+  assert.equal(
+    p[5].delta,0
+  );
+
+  // Missing dates and source changes
+  // must break the trajectory.
+
+  assert.deepEqual(
+    ui.segments(p).map(
+      x=>x.map(v=>v.i)
+    ),
+    [
+      [0,1],
+      [3],
+      [4,5],
+      [6]
+    ]
+  );
+
+  // Observed-only filter.
+
+  const observed=ui.points(
+    rows,
+    sources,
+    0,1,0,6,
+    'O'
+  );
+
+  assert.deepEqual(
+    ui.segments(observed).map(
+      x=>x.map(v=>v.i)
+    ),
+    [[4,5]]
+  );
+
+  // Historical end-date selection.
+
+  const old=ui.points(
+    rows,
+    sources,
+    0,1,1,3,
+    'all'
+  );
+
+  assert.deepEqual(
+    ui.segments(old).map(
+      x=>x.map(v=>v.i)
+    ),
+    [[1],[3]]
+  );
+
+  // Invalid values must not be plotted.
+
+  const invalid=ui.points(
+    [
+      [0,1],
+      [100,2],
+      [50,99],
+      [50,null],
+      [50,0]
+    ],
+    ['R','R','R','R','R'],
+    0,1,0,4,
+    'all'
+  );
+
+  assert.deepEqual(
+    ui.segments(invalid).map(
+      x=>x.map(v=>v.i)
+    ),
+    [[4]]
+  );
+
+  console.log(
+    'Daily rotation history regression: PASS'
+  );
+
+})();
