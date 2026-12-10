@@ -1,0 +1,112 @@
+
+name: Backtest OHLCV Source Probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backtest-ohlcv-source-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Read-only comparison with current KRX source
+        env:
+          KRX_API_KEY: ${{ secrets.KRX_API_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ohlcv-source-probe"
+          export PROBE_OUT="$RUNNER_TEMP/ohlcv-source-probe/report.json"
+          export PROBE_SHA="$(git rev-parse HEAD)"
+          PYTHONPATH=scripts python - <<'PY'
+          import csv, gzip, json, math, os
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from krx_api import request_rows, KRXError
+
+          targets = [('20240328','001527'), ('20250321','145210')]
+          fields = dict(open='TDD_OPNPRC',high='TDD_HGPRC',low='TDD_LWPRC',
+                        close='TDD_CLSPRC',volume='ACC_TRDVOL',value='ACC_TRDVAL',
+                        shares='LIST_SHRS',change='CMPPREVDD_PRC')
+          def number(x):
+              try:
+                  v=float(str(x).replace(',','').replace('−','-'))
+                  return v if math.isfinite(v) else None
+              except (ValueError,TypeError):
+                  return None
+          def valid_active(d):
+              o,h,l,c,v,t=(number(d[k]) for k in
+                           ('open','high','low','close','volume','value'))
+              return (all(x is not None and x>0 for x in (o,h,l,c,v,t))
+                      and h>=max(o,l,c) and l<=min(o,h,c))
+          results=[]
+          failed=False
+          for day,code in targets:
+              item={'day':day,'key':'KOSPI:'+code}
+              try:
+                  with gzip.open(Path('data/v2/days')/(day+'.csv.gz'), 'rt',
+                                 encoding='utf-8-sig',newline='') as f:
+                      saved=[r for r in csv.DictReader(f) if r['key']==item['key']]
+                  if len(saved)!=1:
+                      raise ValueError('saved_row_count')
+                  item['saved_name']=saved[0]['name']
+                  item['saved_raw']={k:saved[0][k] for k in fields}
+                  current=request_rows('https://data-dbg.krx.co.kr/svc/apis/',
+                                       'sto/stk_bydd_trd',day,
+                                       os.environ.get('KRX_API_KEY','').strip())
+                  match=[r for r in current if str(r.get('ISU_SRT_CD') or
+                         r.get('ISU_CD') or '').strip().upper()==code]
+                  if len(match)!=1:
+                      raise ValueError('source_row_count')
+                  item['source_name']=match[0].get('ISU_NM')
+                  item['source_raw']={k:match[0].get(v) for k,v in fields.items()}
+                  saved_norm={k:number(v) for k,v in item['saved_raw'].items()}
+                  source_norm={k:number(v) for k,v in item['source_raw'].items()}
+                  item['different_fields']=[k for k in fields if saved_norm[k]!=source_norm[k]]
+                  item['source_active_ohlcv_valid']=valid_active(item['source_raw'])
+                  if item['source_active_ohlcv_valid']:
+                      item['status']='SOURCE_NOW_VALID_REVIEW_REQUIRED'
+                  elif not item['different_fields']:
+                      item['status']='SOURCE_MATCHES_SAVED_INVALID_ROW'
+                  else:
+                      item['status']='SOURCE_DIFFERS_BUT_NOT_VALID_ACTIVE_BAR'
+              except KRXError as exc:
+                  item['status']='KRX_QUERY_FAILED'
+                  item['error_code']=exc.code
+                  failed=True
+              except (OSError,ValueError,KeyError) as exc:
+                  item['status']='COMPARISON_FAILED'
+                  item['error_type']=type(exc).__name__
+                  failed=True
+              results.append(item)
+              print(day,code,item['status'],flush=True)
+          report={'source_commit':os.environ['PROBE_SHA'],
+                  'queried_at_utc':datetime.now(timezone.utc).isoformat(),
+                  'raw_files_modified':False,
+                  'historical_ingestion_vintage_verified':False,
+                  'results':results}
+          Path(os.environ['PROBE_OUT']).write_text(json.dumps(report,
+              ensure_ascii=False,indent=2,allow_nan=False),encoding='utf-8')
+          if failed:
+              raise SystemExit(1)
+          PY
+      - name: Upload comparison evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: backtest-ohlcv-source-probe
+          path: ${{ runner.temp }}/ohlcv-source-probe/
+          if-no-files-found: error
+          retention-days: 30
