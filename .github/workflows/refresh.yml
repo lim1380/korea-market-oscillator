@@ -127,6 +127,48 @@ jobs:
             echo "::warning::Theme snapshot unavailable; preserving core dashboard build"
 
           fi
+      - name: Resolve group history revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          rebuilt=""
+          observed=""
+          signature="unavailable"
+
+          if refs=$(git ls-remote --heads origin \
+            refs/heads/group-history-rebuilt \
+            refs/heads/group-history-store); then
+
+            rebuilt=$(awk \
+              '$2=="refs/heads/group-history-rebuilt"{print $1}' \
+              <<< "$refs")
+
+            observed=$(awk \
+              '$2=="refs/heads/group-history-store"{print $1}' \
+              <<< "$refs")
+
+            if [[ "$rebuilt" =~ ^[0-9a-f]{40}$ && \
+                  "$observed" =~ ^[0-9a-f]{40}$ ]]; then
+
+              signature="$rebuilt:$observed"
+
+            else
+
+              rebuilt=""
+              observed=""
+
+            fi
+
+          fi
+
+          {
+            echo "GROUP_HISTORY_REBUILT_SHA=$rebuilt"
+            echo "GROUP_HISTORY_OBSERVED_SHA=$observed"
+            echo "GROUP_HISTORY_SIGNATURE=$signature"
+          } >> "$GITHUB_ENV"
+
+          echo "Group history signature: $signature"
       - name: Check dashboard build fingerprint
         id: build_gate
         shell: bash
@@ -319,6 +361,48 @@ jobs:
             echo "Pending date failure history saved successfully"
           else
             echo "No pending date changes"
+          fi
+      - name: Build group history web data
+        if: steps.build_gate.outputs.skip_build != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          temp=$(mktemp -d \
+            "$RUNNER_TEMP/group-history-web.XXXXXX")
+
+          mkdir -p \
+            "$temp/rebuilt" \
+            "$temp/observed"
+
+          if [[ "$GROUP_HISTORY_REBUILT_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+             [[ "$GROUP_HISTORY_OBSERVED_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+             git fetch --depth=1 origin \
+               "$GROUP_HISTORY_REBUILT_SHA" &&
+             git archive "$GROUP_HISTORY_REBUILT_SHA" \
+               | tar -x -C "$temp/rebuilt" &&
+             git fetch --depth=1 origin \
+               "$GROUP_HISTORY_OBSERVED_SHA" &&
+             git archive "$GROUP_HISTORY_OBSERVED_SHA" \
+               | tar -x -C "$temp/observed" &&
+             python scripts/group_history_web.py \
+               --rebuilt "$temp/rebuilt" \
+               --observed "$temp/observed" \
+               --dashboard web/data/dashboard.json \
+               --holidays data/v2/holidays.json \
+               --out web/data/group-history; then
+
+            echo "Group history web build: PASS"
+
+          else
+
+            rm -rf -- web/data/group-history
+
+            echo "::warning::Group history export unavailable; preserving core dashboard deployment"
+
+            echo "GROUP_HISTORY_SIGNATURE=export-failed-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+              >> "$GITHUB_ENV"
+
           fi
       - name: Prepare validated dashboard state
         shell: bash
