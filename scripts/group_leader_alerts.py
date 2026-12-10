@@ -445,8 +445,8 @@ def analyze(now, prior):
         skipped
     )
 
-
 def message(report, test=False):
+    from html import escape
 
     rows = (
         report['preview']
@@ -454,62 +454,29 @@ def message(report, test=False):
         else report['events']
     )
 
-    lines = [
-        '🧪 주도 그룹 현재 상태 (테스트·신규 신호 아님)'
-        if test
-        else '📊 주도 업종·테마 변화 감지',
+    labels = {
+        'leader': (
+            '🔥 주도권 충족'
+            if test
+            else '🔥 주도권 진입'
+        ),
+        'surge': '🚀 RS 급상승',
+        'flow': '💰 거래대금 집중',
+        'combined': '⭐ 복합 강세',
+        'exit': '🔴 주도권 이탈'
+    }
 
-        f"기준 {report['day']} / 직전 관측 {report['prior'] or '없음'}",
+    priority = (
+        'combined',
+        'exit',
+        'leader',
+        'surge',
+        'flow'
+    )
 
-        f"그룹 {len(rows)}개 (최대 12개 표시)"
-    ]
+    def fmt(x, unit='', signed=False):
 
-    def fmt(x):
-
-        return (
-            '—'
-            if x is None
-            else f'{x:.2f}'
-                .rstrip('0')
-                .rstrip('.')
-        )
-
-    for r in rows[:12]:
-
-        label = (
-            '업종'
-            if r['scope']=='sector'
-            else '테마 ACTIVE'
-        )
-
-        lines += [
-            f"[{label}] {r['name']}: "+
-            ', '.join(
-                (
-                    '주도권 충족'
-                    if test and k=='leader'
-                    else LABELS[k]
-                )
-                for k in r['signals']
-            ),
-
-            f"RS {fmt(r['rs'])} | Δ5 {fmt(r['d5'])}p | Δ21 {fmt(r['d21'])}p | 거래대금 {fmt(r['ratio'])}배 | RS80 {fmt(r['rs80'])}%"
-        ]
-
-    if len(rows)>12:
-
-        lines.append(
-            f"외 {len(rows)-12}개: 전체 보고서 Artifact 참조"
-        )
-
-    lines += [
-        '거래대금은 순매수 아님 · 연구용 신호',
-
-        f"https://github.com/{os.getenv('GITHUB_REPOSITORY','lim1380/korea-market-oscillator')}/actions/runs/{os.getenv('GITHUB_RUN_ID','')}"
-    ]
-
-    return '\n'.join(lines)[:3900]
-
+        if x is None:
 
 def send(text):
 
@@ -533,7 +500,8 @@ def send(text):
 
         data=canonical(dict(
             chat_id=chat,
-            text=text
+            text=text,
+            parse_mode="HTML"
         )),
 
         headers={
