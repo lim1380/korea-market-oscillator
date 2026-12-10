@@ -448,36 +448,71 @@ def analyze(now, prior):
 def message(report, test=False):
     from html import escape
 
-    rows = (
-        report['preview']
-        if test
-        else report['events']
-    )
-
+    rows = report['preview'] if test else report['events']
     labels = {
-        'leader': (
-            '🔥 주도권 충족'
-            if test
-            else '🔥 주도권 진입'
-        ),
-        'surge': '🚀 RS 급상승',
-        'flow': '💰 거래대금 집중',
         'combined': '⭐ 복합 강세',
-        'exit': '🔴 주도권 이탈'
+        'exit': '🔴 주도권 이탈',
+        'leader': '🔥 주도권 충족' if test else '🔥 주도권 진입',
+        'surge': '🚀 RS 급상승',
+        'flow': '💰 거래대금 집중'
     }
 
-    priority = (
-        'combined',
-        'exit',
-        'leader',
-        'surge',
-        'flow'
-    )
-
     def fmt(x, unit='', signed=False):
-
         if x is None:
+            return '—'
+        s = f'{x:+.2f}' if signed and x != 0 else f'{x:.2f}'
+        return s.rstrip('0').rstrip('.') + unit
 
+    def dated(x):
+        return f'{x[:4]}.{x[4:6]}.{x[6:8]}' if x else '없음'
+
+    counts = ' · '.join(
+        f'{label} {sum(k in r["signals"] for r in rows)}개'
+        for k, label in labels.items()
+        if any(k in r['signals'] for r in rows)
+    )
+    head = '\n'.join([
+        '<b>📊 주도 업종·테마 브리핑</b>',
+        f"📅 {dated(report['day'])} | 종가 기준",
+        f"직전 관측: {dated(report['prior'])}",
+        '',
+        '🧪 테스트 · 신규 신호 아님' if test else '🔔 전일 대비 신규 신호',
+        f'<b>총 {len(rows)}개 그룹</b>',
+        counts or ('현재 조건 충족 없음' if test else '신규 신호 없음')
+    ])
+    repo = os.getenv('GITHUB_REPOSITORY', 'lim1380/korea-market-oscillator')
+    run_id = os.getenv('GITHUB_RUN_ID', '')
+    url = escape(f'https://github.com/{repo}/actions/runs/{run_id}', quote=True)
+
+    def footer(n):
+        extra = f'외 {len(rows)-n}개 그룹 · 전체 보고서 참조\n' if len(rows)>n else ''
+        return ('\n\n──────────────\n' + extra
+                + 'ℹ️ 거래대금은 순매수 아님 · 연구용 신호\n'
+                + f'<a href="{url}">📎 전체 실행 보고서</a>')
+
+    def render(blocks):
+        return head + ('\n\n' + '\n\n'.join(blocks) if blocks else '') + footer(len(blocks))
+
+    blocks = []
+    for i, r in enumerate(rows[:12], 1):
+        signals = ' · '.join(labels[k] for k in labels if k in r['signals'])
+        scope = '업종' if r['scope']=='sector' else '테마 ACTIVE'
+        d5 = r['d5']
+        icon = '⚪' if d5 is None or d5 == 0 else ('🟢' if d5 > 0 else '🔴')
+        block = '\n'.join([
+            '──────────────',
+            f"<b>{i:02d}. {escape(str(r['name']))}</b> [{scope}]",
+            f'<b>{signals}</b>',
+            f"{icon} RS 1M <b>{fmt(r['rs'])}</b> | 5일 <b>{fmt(d5,'p',True)}</b> · 21일 {fmt(r['d21'],'p',True)}",
+            f"💰 거래대금 <b>{fmt(r['ratio'],'배')}</b> | 비중 {fmt(r['share'],'%p',True)}",
+            f"📈 RS80 <b>{fmt(r['rs80'],'%')}</b> | 5일 {fmt(r['breadth5'],'%p',True)}"
+        ])
+        if len(render(blocks + [block]).encode('utf-16-le')) // 2 > 3800:
+            break
+        blocks.append(block)
+
+    return render(blocks)
+    
 def send(text):
 
     token = os.environ[
