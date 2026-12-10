@@ -1,0 +1,159 @@
+name: Group History Archive
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: 'Successful Market Dashboard run ID'
+        required: true
+        type: string
+
+  workflow_run:
+    workflows: ['Market Dashboard V2 daily close']
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: group-history-store
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Verify source run and download validated state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id || github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]
+
+          source="$RUNNER_TEMP/source-run.json"
+          state="$RUNNER_TEMP/group-history-input"
+
+          mkdir -p "$state"
+
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" > "$source"
+
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .repository.full_name == $repo and
+            .head_repository.full_name == $repo and
+            .head_branch == "main" and
+            .path == ".github/workflows/refresh.yml" and
+            .status == "completed" and
+            .conclusion == "success"
+          ' "$source" >/dev/null
+
+          attempt=$(jq -er '.run_attempt' "$source")
+
+          [[ "$attempt" =~ ^[0-9]+$ ]]
+
+          if [[ -n "$SOURCE_ATTEMPT" ]]; then
+            [[ "$SOURCE_ATTEMPT" == "$attempt" ]]
+          fi
+
+          gh run download "$SOURCE_RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --name "dashboard-state-$attempt" \
+            --dir "$state"
+
+          for file in dashboard.json charts.tar.gz fingerprint.txt dashboard.sha256; do
+            test -s "$state/$file"
+          done
+
+          (cd "$state" && sha256sum --check --strict dashboard.sha256)
+
+          echo "Validated source artifact: PASS"
+
+      - name: Prepare independent history storage branch
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          store="$RUNNER_TEMP/group-history-store"
+
+          if git ls-remote --exit-code --heads origin refs/heads/group-history-store; then
+
+            git fetch --depth=1 origin refs/heads/group-history-store
+
+            git worktree add --detach "$store" FETCH_HEAD
+
+          else
+
+            rc=$?
+
+            test "$rc" -eq 2
+
+            git worktree add --detach "$store" HEAD
+
+            git -C "$store" switch --orphan group-history-store
+
+          fi
+
+      - name: Archive observation and verify duplicate protection
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          args=(
+            --state "$RUNNER_TEMP/group-history-input"
+            --source "$RUNNER_TEMP/source-run.json"
+            --store "$RUNNER_TEMP/group-history-store"
+          )
+
+          python3 scripts/group_history.py "${args[@]}"
+
+          result=$(python3 scripts/group_history.py "${args[@]}")
+
+          echo "$result"
+
+          grep -q '^Group history: DUPLICATE ' <<< "$result"
+
+          echo "Duplicate protection: PASS"
+
+      - name: Publish only group history branch
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          store="$RUNNER_TEMP/group-history-store"
+
+          git -C "$store" config user.name 'github-actions[bot]'
+
+          git -C "$store" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          git -C "$store" add -- days
+
+          if [[ -d "$store/revisions" ]]; then
+            git -C "$store" add -- revisions
+          fi
+
+          if git -C "$store" diff --cached --quiet; then
+
+            echo 'No new group history data'
+
+          else
+
+            git -C "$store" commit -m "Archive group history $GITHUB_RUN_ID"
+
+            git -C "$store" push origin HEAD:refs/heads/group-history-store
+
+          fi
+
+          echo 'Group history publish: PASS'
