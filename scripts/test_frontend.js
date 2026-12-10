@@ -315,7 +315,7 @@ console.log(
 // STEP 8-C/D: Sector UI regression tests.
 (function regression() {
   const sectorSource = html.match(
-    /\bfunction renderSector\(\)\s*\{[\s\S]*?(?=\bfunction canvas\()/g
+    /\bfunction renderSectorMembers\([\s\S]*?(?=\bfunction canvas\()/g
   );
 
   assert.equal(
@@ -324,34 +324,124 @@ console.log(
   );
 
   function element(tag, text, className) {
-    return {
+    const node = {
       tag,
-      textContent: text ?? '',
       className: className ?? '',
       value: '',
       children: [],
       attrs: {},
+      dataset: {},
+      style: {},
+      id: '',
+      checked: false,
+      disabled: false,
+      _text: text ?? '',
+
+      get textContent() {
+        return this._text +
+          this.children.map(
+            n=>n.textContent
+          ).join('');
+      },
+
+      set textContent(v) {
+        this._text = v ?? '';
+        this.children = [];
+      },
 
       append(...nodes) {
         this.children.push(...nodes);
       },
 
-      replaceChildren(...nodes) {
-        this.children = nodes;
-        this.textContent = '';
+      prepend(...nodes) {
+        this.children.unshift(...nodes);
       },
 
-      setAttribute(key, value) {
-        this.attrs[key] = value;
+      replaceChildren(...nodes) {
+        this._text = '';
+        this.children = nodes;
+      },
+
+      setAttribute(key,value) {
+        this.attrs[key]=value;
+      },
+
+      querySelectorAll(selector) {
+
+        const matches = n => {
+
+          if(selector.startsWith('#'))
+            return n.id===selector.slice(1);
+
+          if(selector.startsWith('[')){
+
+            const key=selector.slice(1,-1);
+
+            const dataKey=key
+              .replace(/^data-/,'')
+              .replace(
+                /-([a-z])/g,
+                (_,c)=>c.toUpperCase()
+              );
+
+            return Object.hasOwn(n.attrs,key) ||
+              (
+                key.startsWith('data-') &&
+                Object.hasOwn(n.dataset,dataKey)
+              );
+          }
+
+          return n.tag===selector;
+        };
+
+        const out=[];
+
+        function walk(n){
+
+          for(const child of n.children){
+
+            if(matches(child))
+              out.push(child);
+
+            walk(child);
+          }
+        }
+
+        walk(this);
+
+        return out;
       },
 
       querySelector(selector) {
-        const key = selector.slice(1, -1);
-        return this.children.find(
-          node => Object.hasOwn(node.attrs, key)
-        ) ?? null;
+        return this.querySelectorAll(
+          selector
+        )[0]??null;
+      },
+
+      scrollIntoView(){},
+      click(){},
+      remove(){}
+    };
+
+    node.classList={
+
+      toggle(c,on){
+
+        const classes=new Set(
+          node.className.split(/\s+/)
+            .filter(Boolean)
+        );
+
+        if(on)
+          classes.add(c);
+        else
+          classes.delete(c);
+
+        node.className=[...classes].join(' ');
       }
     };
+
+    return node;
   }
 
   const root = element('div');
@@ -433,17 +523,103 @@ console.log(
 
   const original = [a,b,c,missing];
 
+  let clicked=null;
+  let csvText="";
+
   const context = vm.createContext({
+
     $: id => {
       assert.equal(id,'sector');
       return root;
     },
+
     el: element,
-    data: {sectors:original},
+
+    data: {
+      sectors:original,
+      date:'20261209',
+
+      stocks:[
+        {
+          key:'KOSPI:000001',
+          code:'000001',
+          name:'Alpha',
+          market:'KOSPI',
+          sector:'A',
+          kind:'보통주',
+          active:true,
+          rs_1m:95,
+          value:10
+        },
+        {
+          key:'KOSPI:000002',
+          code:'000002',
+          name:'Beta',
+          market:'KOSPI',
+          sector:'A',
+          kind:'보통주',
+          active:true,
+          rs_1m:80,
+          value:100
+        },
+        {
+          key:'KOSPI:000003',
+          code:'000003',
+          name:'Gamma',
+          market:'KOSPI',
+          sector:'A',
+          kind:'보통주',
+          active:false,
+          rs_1m:null,
+          value:0
+        },
+        {
+          key:'KOSPI:000004',
+          code:'000004',
+          name:'Other',
+          market:'KOSPI',
+          sector:'B',
+          kind:'보통주',
+          active:true,
+          rs_1m:99,
+          value:1000
+        }
+      ]
+    },
+
+    selectStock: s => {
+      clicked=s.key;
+    },
+
+    document:{
+      body:element('body')
+    },
+
+    URL:{
+      createObjectURL(b){
+        csvText=b.parts.join('');
+        return 'blob:test';
+      },
+
+      revokeObjectURL(){}
+    },
+
+    Blob: class {
+      constructor(parts){
+        this.parts=parts;
+      }
+    },
+
+    setTimeout: fn=>fn(),
+
     fmt: (x,d=0) =>
       x==null ? '—' : Number(x).toFixed(d),
-    pct: x => x==null ? '—' : `${x}%`,
-    date: x => x ?? '—'
+
+    pct: x =>
+      x==null ? '—' : `${x}%`,
+
+    date: x =>
+      x ?? '—'
   });
 
   new vm.Script(
@@ -579,6 +755,121 @@ console.log(
 
   select('period','3m');
   expectOrder('B','A','C');
+
+  // STEP 9-C-PLUS: Sector member regression.
+
+  const memberButton=root
+    .querySelectorAll('[data-sector-members]')
+    .find(n=>n.dataset.sectorMembers==='A');
+
+  memberButton.onclick();
+
+  const panel=root.querySelector(
+    '#sectorMembers'
+  );
+
+  const members=()=>panel
+    .querySelectorAll('[data-sector-member-key]')
+    .map(n=>n.dataset.sectorMemberKey);
+
+  // Default RS sorting and correct membership.
+
+  assert.deepEqual(
+    members(),
+    [
+      'KOSPI:000001',
+      'KOSPI:000002',
+      'KOSPI:000003'
+    ]
+  );
+
+  // Existing stock chart connection.
+
+  panel.querySelectorAll(
+    '[data-sector-member-chart]'
+  )[0].onclick();
+
+  assert.equal(
+    clicked,
+    'KOSPI:000001'
+  );
+
+  // Turnover sorting.
+
+  const valueBtn=panel
+    .querySelectorAll('button')
+    .find(n=>n.textContent==='거래대금');
+
+  valueBtn.onclick();
+
+  assert.deepEqual(
+    members(),
+    [
+      'KOSPI:000002',
+      'KOSPI:000001',
+      'KOSPI:000003'
+    ]
+  );
+
+  // Member search.
+
+  const search=panel
+    .querySelectorAll('input')
+    .find(n=>n.type==='search');
+
+  search.value='000001';
+  search.oninput();
+
+  assert.deepEqual(
+    members(),
+    ['KOSPI:000001']
+  );
+
+  search.value='';
+  search.oninput();
+
+  // Active-only filter.
+
+  const check=panel
+    .querySelectorAll('input')
+    .find(n=>n.type==='checkbox');
+
+  check.checked=true;
+  check.onchange();
+
+  assert.deepEqual(
+    members(),
+    [
+      'KOSPI:000002',
+      'KOSPI:000001'
+    ]
+  );
+
+  // Export filtered rows only.
+
+  panel.querySelectorAll('button')
+    .find(
+      n=>n.textContent==='CSV 다운로드'
+    ).onclick();
+
+  assert(
+    csvText.includes('"Beta"') &&
+    csvText.includes('"Alpha"') &&
+    !csvText.includes('"Gamma"')
+  );
+
+  // Preserve selected sector on group sorting.
+
+  select('sort','rs');
+
+  assert(
+    root.querySelector('#sectorMembers')
+      .textContent.includes('A · 구성종목')
+  );
+
+  console.log(
+    'Sector member regression: PASS'
+  );
 
   context.data = {sectors:[]};
   render();
