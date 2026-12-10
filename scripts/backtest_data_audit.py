@@ -351,16 +351,80 @@ def audit(data, rebuilt, observed):
 
     meta = load(data/'metadata.json')
 
-    raw, daily = audit_raw(
-        paths, meta
+    raw, daily = audit_raw(paths, meta)
+
+    # Keep source rows unchanged. Diagnose every flagged row.
+    fields = ('open','high','low','close','volume','value')
+    issues = []
+    flagged = {
+        r['day']: r for r in daily
+        if r.get('active_invalid_ohlcv', 0)
+        or r.get('invalid_volume', 0)
+    }
+
+    for p in paths:
+        d = p.name[:-7]
+        if d not in flagged:
+            continue
+
+        with gzip.open(p, 'rt', encoding='utf-8-sig', newline='') as f:
+            for r in csv.DictReader(f):
+                o, h, l, cl, vol, val = (
+                    number(r[k]) for k in fields
+                )
+                reasons = []
+
+                if vol is None or vol < 0:
+                    reasons.append('invalid_volume')
+
+                elif vol > 0:
+                    for k, v in zip(
+                        ('open','high','low','close','value'),
+                        (o,h,l,cl,val)
+                    ):
+                        if not positive(v):
+                            reasons.append('nonpositive_or_missing_' + k)
+
+                    if all(positive(v) for v in (o,h,l,cl)):
+                        if h < max(o,l,cl) or l > min(o,h,cl):
+                            reasons.append('ohlc_range_mismatch')
+
+                if reasons:
+                    issues.append(dict(
+                        day=d,
+                        key=r['key'],
+                        name=r['name'],
+                        reasons=reasons,
+                        raw={k:r[k] for k in fields}
+                    ))
+
+    expected_issues = (
+        raw['totals'].get('active_invalid_ohlcv', 0)
+        + raw['totals'].get('invalid_volume', 0)
     )
 
-    if (
-        raw['totals'].get('active_invalid_ohlcv')
-        or raw['totals'].get('invalid_volume')
-    ):
-        raise ValueError(
-            'Invalid active OHLCV or volume'
+    if len(issues) != expected_issues:
+        raise ValueError('OHLCV diagnostic count mismatch')
+
+    raw['quality_issue_count'] = len(issues)
+    raw['quality_issue_days'] = sorted(flagged)
+    raw['quality_issues'] = issues
+
+    raw['quality_reason_counts'] = dict(Counter(
+        reason for row in issues for reason in row['reasons']
+    ))
+
+    print(
+        'Raw OHLCV quality issues:', len(issues),
+        'across', len(flagged), 'days', flush=True
+    )
+
+    for row in issues[:20]:
+        print(
+            '::warning::OHLCV issue:',
+            row['day'], row['key'],
+            ','.join(row['reasons']),
+            flush=True
         )
 
     with (data/'sectors.csv').open(
@@ -554,6 +618,22 @@ def audit(data, rebuilt, observed):
             'Next-open fills, costs, liquidity and portfolio constraints remain unverified.'
         ]
     )
+
+    if raw['quality_issue_count']:
+
+        report['audit_status'] = 'COMPLETED_WITH_DATA_ISSUES'
+
+        report['gates']['stock_rs_vcp'] = 'BLOCKED_RAW_DATA_QUALITY'
+
+        report['gates']['historical_sector_theme_filters'] = (
+            'BLOCKED_RAW_DATA_QUALITY_AND_CURRENT_MAPPING'
+        )
+
+        report['limitations'].append(
+            'Flagged raw OHLCV rows remain unchanged. '
+            'Review and explicitly handle affected lookbacks and outcomes '
+            'before running research backtests.'
+        )
 
     return report, daily
 
