@@ -1,1 +1,1 @@
-{"20261209":{"first_seen":"2026-12-09T16:41:43+09:00","last_attempt":"2026-12-10T07:43:27+09:00","attempts":3,"status":"no_rows","reason":"KRX returned no rows"}}
+{"20261209":{"attempts":4,"first_seen":"2026-12-09T16:41:43+09:00","last_attempt":"2026-12-10T09:12:10+09:00","reason":"network_error: sto/stk_bydd_trd 20261209","status":"network_error"}}
