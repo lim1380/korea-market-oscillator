@@ -1,0 +1,300 @@
+name: Theme Health Monitor
+
+on:
+  workflow_dispatch:
+    inputs:
+      test_alert:
+        description: 'Send a Telegram test message (no data changes)'
+        type: boolean
+        default: false
+  schedule:
+    - cron: '17 22 * * *'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: theme-health-monitor
+  cancel-in-progress: false
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Check theme freshness and heartbeat
+        id: health
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          from datetime import datetime, timezone, timedelta
+          from pathlib import Path
+
+          def git(*args):
+              return subprocess.check_output(
+                  ['git', *args],
+                  text=True
+              ).strip()
+
+          def assess(days, day, last_ok, now, pending):
+              issues = []
+              lag = None
+
+              if day not in days:
+                  issues.append(
+                      '테마 기준일이 저장된 거래일에 없음'
+                  )
+              else:
+                  lag = sum(x > day for x in days)
+
+                  if lag >= 3:
+                      issues.append(
+                          f'테마 스냅샷 {lag}거래일 지연'
+                      )
+
+              age = (
+                  None if last_ok is None
+                  else (now-last_ok).total_seconds()/3600
+              )
+
+              if age is None or age >= 72 or age < -1:
+                  issues.append(
+                      '최근 72시간 내 정상 갱신 기록 없음 또는 시간 이상'
+                  )
+
+              if pending:
+                  issues.append(
+                      '미완료 공시 분석 체크포인트 존재'
+                  )
+
+              return lag, age, issues
+
+          now = datetime.now(timezone.utc)
+
+          days = [
+              '20270104',
+              '20270105',
+              '20270106',
+              '20270107'
+          ]
+
+          assert assess(
+              days,days[-2],now,now,False
+          )[2] == []
+
+          assert assess(
+              days,days[0],now,now,False
+          )[0] == 3
+
+          assert assess(
+              days,days[0],now,now,False
+          )[2]
+
+          assert assess(
+              days,days[-1],
+              now-timedelta(hours=72),
+              now,False
+          )[2]
+
+          assert assess(
+              days,days[-1],now,now,True
+          )[2]
+
+          assert assess(
+              days,days[-1],None,now,False
+          )[2]
+
+          print('Theme health selftest: PASS')
+
+          git(
+              'fetch',
+              '--no-tags',
+              '--depth=1',
+              'origin',
+              'refs/heads/theme-feature-store'
+          )
+
+          sha = git('rev-parse','FETCH_HEAD')
+
+          names = set(
+              git('ls-tree','--name-only',sha)
+              .splitlines()
+          )
+
+          required = {
+              'state.json.gz',
+              'theme_memberships.csv',
+              'summary.json'
+          }
+
+          if not required <= names:
+              raise RuntimeError('Incomplete theme store')
+
+          summary = json.loads(
+              git('show',sha+':summary.json')
+          )
+
+          day = summary['market_date']
+
+          datetime.strptime(day,'%Y%m%d')
+
+          if not re.fullmatch(r'\d{8}',day):
+              raise ValueError('Invalid snapshot date')
+
+          days = sorted({
+              p.name[:8]
+              for p in Path('data/v2/days').glob('*.csv.gz')
+              if re.fullmatch(
+                  r'\d{8}\.csv\.gz',
+                  p.name
+              )
+          })
+
+          repo = os.environ['GITHUB_REPOSITORY']
+
+          runs = json.loads(
+              subprocess.check_output([
+                  'gh','api','--method','GET',
+                  f'repos/{repo}/actions/workflows/theme-auto-update.yml/runs',
+                  '-f','branch=main',
+                  '-f','status=success',
+                  '-F','per_page=20'
+              ],text=True)
+          )['workflow_runs']
+
+          stamps = [
+              datetime.fromisoformat(
+                  r['updated_at'].replace('Z','+00:00')
+              )
+              for r in runs
+              if r['conclusion']=='success'
+          ]
+
+          last_ok = max(stamps, default=None)
+
+          lag, age, issues = assess(
+              days,
+              day,
+              last_ok,
+              now,
+              'pending.json.gz' in names
+          )
+
+          report = '\n'.join([
+              f'시장 기준일: {days[-1] if days else "없음"}',
+              f'테마 기준일: {day}',
+              f'테마 지연: {lag if lag is not None else "확인 불가"} 거래일',
+              f'마지막 성공 경과: {round(age,1) if age is not None else "확인 불가"} 시간',
+              f'저장 커밋: {sha[:12]}',
+              '상태: '+ (
+                  ' / '.join(issues)
+                  if issues else '정상'
+              )
+          ])
+
+          Path(
+              os.environ['RUNNER_TEMP'],
+              'theme-health.txt'
+          ).write_text(
+              report,
+              encoding='utf-8'
+          )
+
+          print(report)
+
+          if issues:
+              raise SystemExit(1)
+
+          print('Theme health: PASS')
+          PY
+
+      - name: Notify theme health warning or test
+        if: ${{ failure() || (github.event_name == 'workflow_dispatch' && inputs.test_alert == true) }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          HEALTH_OUTCOME: ${{ steps.health.outcome }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          import urllib.request, urllib.error
+          from pathlib import Path
+
+          token = os.environ.get(
+              'TELEGRAM_BOT_TOKEN',''
+          ).strip()
+
+          chat = os.environ.get(
+              'TELEGRAM_CHAT_ID',''
+          ).strip()
+
+          if not token or not chat:
+              raise SystemExit('Telegram secrets missing')
+
+          p = Path(
+              os.environ['RUNNER_TEMP'],
+              'theme-health.txt'
+          )
+
+          report = (
+              p.read_text(encoding='utf-8')
+              if p.exists()
+              else '감시 작업 실행 오류: 로그 확인 필요'
+          )
+
+          title = (
+              '✅ 테마 감시 테스트 알림'
+              if os.environ.get('HEALTH_OUTCOME')=='success'
+              else '🚨 테마 갱신 지연 또는 감시 오류'
+          )
+
+          url = (
+              'https://github.com/'
+              + os.environ['GITHUB_REPOSITORY']
+              + '/actions/runs/'
+              + os.environ['GITHUB_RUN_ID']
+          )
+
+          req = urllib.request.Request(
+              f'https://api.telegram.org/bot{token}/sendMessage',
+              data=json.dumps({
+                  'chat_id':chat,
+                  'text':title+'\n\n'+report+'\n\n'+url
+              }).encode(),
+              headers={
+                  'Content-Type':'application/json'
+              }
+          )
+
+          try:
+              with urllib.request.urlopen(
+                  req,timeout=30
+              ) as res:
+                  ok=json.load(res).get('ok')
+
+          except urllib.error.HTTPError as e:
+              raise SystemExit(
+                  f'Telegram HTTP error: {e.code}'
+              ) from None
+
+          except Exception:
+              raise SystemExit(
+                  'Telegram connection failed'
+              ) from None
+
+          if not ok:
+              raise SystemExit(
+                  'Telegram rejected request'
+              )
+
+          print('Theme health Telegram: PASS')
+          PY
