@@ -1,1 +1,1 @@
-{"20261211":{"attempts":4,"first_seen":"2026-12-11T21:02:33+09:00","last_attempt":"2026-12-12T11:35:22+09:00","reason":"network_error: sto/stk_bydd_trd 20261211","status":"network_error"}}
+{"20261211":{"attempts":5,"first_seen":"2026-12-11T21:02:33+09:00","last_attempt":"2026-12-12T15:34:06+09:00","reason":"bad_request: sto/stk_bydd_trd 20261211 HTTP 404","status":"bad_request"}}
