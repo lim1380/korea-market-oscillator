@@ -1,0 +1,569 @@
+name: Market Oscillator History Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: market-oscillator-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout full verified history
+        uses: actions/checkout@v4
+        with:
+          ref: 464ad8b4b4d4853b94fd320900bd935413217da0
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download combined VCP signals
+        uses: actions/download-artifact@v4
+        with:
+          name: vcp-sector-theme-combined-results
+          github-token: ${{ github.token }}
+          run-id: 50079154648
+          path: input
+
+      - name: Audit historical oscillator availability
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export PYTHONPATH="$GITHUB_WORKSPACE/scripts"
+
+          mkdir -p output
+
+          python - <<'PY'
+          import csv
+          import json
+          import subprocess
+          import os
+
+          from pathlib import Path
+          from functools import lru_cache
+          from collections import Counter
+
+          from backtest_data_audit import (
+              next_open,
+              load
+          )
+
+          output = Path("output")
+
+          def git(*args):
+
+              return subprocess.check_output(
+                  ["git",*args],
+                  text=True
+              )
+
+          base = Path("data/v2")
+
+          hol = set(
+              load(base/"holidays.json")
+          )
+
+          with open(
+              "input/combined_signals.csv",
+              encoding="utf-8-sig"
+          ) as f:
+
+              events = list(
+                  csv.DictReader(f)
+              )
+
+          signals = sorted({
+              r["date"] for r in events
+          })
+
+          if (
+              len(events),
+              len(signals)
+          ) != (453,229):
+
+              raise ValueError(
+                  "STEP 10-D5 mismatch"
+              )
+
+          print("STEP 10-D5 BASELINE PASS")
+
+          history = []
+
+          clock = 0
+
+          for line in git(
+              "rev-list",
+              "--first-parent",
+              "--reverse",
+              "--timestamp",
+              "HEAD"
+          ).splitlines():
+
+              ts,sha = line.split()
+
+              clock = max(clock,int(ts))
+
+              history.append(
+                  (clock,sha)
+              )
+
+          if not history:
+
+              raise ValueError(
+                  "No Git history"
+              )
+
+          print(
+              "COMMITS:",
+              len(history),
+              flush=True
+          )
+
+          @lru_cache(maxsize=3)
+          def snapshot(sha):
+
+              if not sha:
+                  return {},{},{}
+
+              tree = {}
+
+              for line in git(
+                  "ls-tree",
+                  "-r",
+                  sha,
+                  "--",
+                  "data/v2"
+              ).splitlines():
+
+                  meta,path = line.split("\t",1)
+
+                  tree[path] = meta.split()[2]
+
+              def read(name):
+
+                  blob = tree.get(
+                      "data/v2/"+name+".json"
+                  )
+
+                  if not blob:
+                      return {}
+
+                  value = json.loads(
+                      git(
+                          "cat-file",
+                          "blob",
+                          blob
+                      )
+                  )
+
+                  return (
+                      value
+                      if isinstance(value,dict)
+                      else {}
+                  )
+
+              bars = {
+                  Path(k).name[:8]:v
+                  for k,v in tree.items()
+                  if k.startswith(
+                      "data/v2/days/"
+                  )
+                  and k.endswith(".csv.gz")
+              }
+
+              return (
+                  bars,
+                  read("aux"),
+                  read("credit")
+              )
+
+          bars,aux,credit = snapshot("HEAD")
+
+          days = sorted(bars)
+
+          if not days:
+
+              raise ValueError(
+                  "Missing market history"
+              )
+
+          print("MARKET DAYS:",len(days))
+          print("FIRST DAY:",days[0])
+          print("LAST DAY:",days[-1])
+          print("SIGNAL DAYS:",len(signals))
+
+          results = []
+
+          for index,day in enumerate(signals):
+
+              i = days.index(day)
+
+              deadline = next_open(
+                  day,
+                  hol
+              )
+
+              if (
+                  i+1>=len(days)
+                  or days[i+1]
+                  !=deadline.strftime("%Y%m%d")
+              ):
+
+                  raise ValueError(
+                      f"Calendar mismatch: {day}"
+                  )
+
+              sha = next(
+                  (
+                      s for ts,s in reversed(history)
+                      if ts<deadline.timestamp()
+                  ),
+                  ""
+              )
+
+              old,a,c = snapshot(sha)
+
+              def matches(field,n):
+
+                  window = days[
+                      max(0,i+1-n):i+1
+                  ]
+
+                  return (
+                      len(window)==n
+                      and all(
+                          aux.get(d,{}).get(field)
+                          is not None
+                          and aux[d][field]
+                          ==a.get(d,{}).get(field)
+                          for d in window
+                      )
+                  )
+
+              def spread(data,j):
+
+                  for d in reversed(
+                      days[max(0,j-3):j+1]
+                  ):
+
+                      if data.get(d) is not None:
+                          return data[d]
+
+                  return None
+
+              w = days[
+                  max(0,i-503):i+1
+              ]
+
+              warmup = len(w)==504
+
+              bars_match = (
+                  warmup
+                  and all(
+                      old.get(d)==bars[d]
+                      for d in w
+                  )
+              )
+
+              kospi_match = matches(
+                  "kospi",376
+              )
+
+              vk_match = matches(
+                  "vkospi",252
+              )
+
+              bond_match = matches(
+                  "bond",272
+              )
+
+              credit_match = (
+                  i>=251
+                  and all(
+                      spread(c,j) is not None
+                      and spread(c,j)
+                      ==spread(credit,j)
+                      for j in range(i-251,i+1)
+                  )
+              )
+
+              all_match = all([
+                  bars_match,
+                  kospi_match,
+                  vk_match,
+                  bond_match,
+                  credit_match
+              ])
+
+              results.append(dict(
+                  day=day,
+
+                  year=day[:4],
+
+                  deadline=deadline.isoformat(),
+
+                  commit=sha,
+
+                  commit_available=bool(sha),
+
+                  sessions_available=i+1,
+
+                  warmup_504=warmup,
+
+                  historical_bars=len(old),
+
+                  bars504=bars_match,
+
+                  kospi376=kospi_match,
+
+                  vkospi252=vk_match,
+
+                  bond272=bond_match,
+
+                  credit252=credit_match,
+
+                  all_match=all_match
+              ))
+
+              if (
+                  (index+1)%20==0
+                  or index+1==len(signals)
+              ):
+
+                  print(
+                      f"Progress {index+1}/{len(signals)}",
+                      flush=True
+                  )
+
+          with open(
+              output/"oscillator_availability.csv",
+              "w",
+              encoding="utf-8-sig",
+              newline=""
+          ) as f:
+
+              writer = csv.DictWriter(
+                  f,
+                  fieldnames=list(results[0])
+              )
+
+              writer.writeheader()
+              writer.writerows(results)
+
+          fields = [
+              "commit_available",
+              "warmup_504",
+              "bars504",
+              "kospi376",
+              "vkospi252",
+              "bond272",
+              "credit252",
+              "all_match"
+          ]
+
+          counts = {
+              k:sum(
+                  bool(r[k])
+                  for r in results
+              )
+              for k in fields
+          }
+
+          annual = {}
+
+          for year in sorted({
+              r["year"] for r in results
+          }):
+
+              part = [
+                  r for r in results
+                  if r["year"]==year
+              ]
+
+              annual[year] = {
+                  "signal_days":len(part),
+                  **{
+                      k:sum(
+                          bool(r[k])
+                          for r in part
+                      )
+                      for k in fields
+                  }
+              }
+
+          event_counts = Counter(
+              r["date"] for r in events
+          )
+
+          eligible_events = sum(
+              event_counts[r["day"]]
+              for r in results
+              if r["all_match"]
+          )
+
+          report = {
+
+              "step":"10-E1",
+
+              "source_run":50079154648,
+
+              "source_commit":git(
+                  "rev-parse","HEAD"
+              ).strip(),
+
+              "commit_count":len(history),
+
+              "market_sessions":len(days),
+
+              "first_market_day":days[0],
+
+              "last_market_day":days[-1],
+
+              "signal_count":len(events),
+
+              "signal_days":len(signals),
+
+              "eligible_events":eligible_events,
+
+              "counts":counts,
+
+              "annual":annual,
+
+              "strict_pit_certified":False,
+
+              "research_only":True,
+
+              "limitations":[
+                  "Git commit times are availability proxies",
+                  "Commit time does not prove publication time",
+                  "Missing prior snapshots remain unverified",
+                  "Raw compressed file identity is conservative",
+                  "Current holiday calendar used",
+                  "Release timestamps require separate evidence"
+              ]
+          }
+
+          (
+              output/"oscillator_audit.json"
+          ).write_text(
+              json.dumps(
+                  report,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          print("="*70)
+          print("STEP 10-E1 RESULTS")
+          print("="*70)
+
+          for k,n in counts.items():
+
+              print(
+                  f"{k}: {n}/{len(results)}"
+              )
+
+          print(
+              "ELIGIBLE EVENTS:",
+              eligible_events
+          )
+
+          print(
+              json.dumps(
+                  annual,
+                  ensure_ascii=False,
+                  indent=2
+              )
+          )
+
+          with open(
+              os.environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8"
+          ) as f:
+
+              print(
+                  "## STEP 10-E1 Oscillator History Audit",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  f"Market sessions: {len(days)}",
+                  file=f
+              )
+
+              print(
+                  f"Signal days: {len(signals)}",
+                  file=f
+              )
+
+              print(
+                  f"Eligible events: {eligible_events}",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  "| Check | Matched | Total | Coverage |",
+                  file=f
+              )
+
+              print(
+                  "|---|---:|---:|---:|",
+                  file=f
+              )
+
+              for k,n in counts.items():
+
+                  print(
+                      f"| {k} "
+                      f"| {n} "
+                      f"| {len(results)} "
+                      f"| {100*n/len(results):.2f}% |",
+                      file=f
+                  )
+
+              print("",file=f)
+
+              print(
+                  "Availability audit only. PIT certification pending.",
+                  file=f
+              )
+
+          print(
+              "STEP 10-E1 AUDIT COMPLETE"
+          )
+
+          if counts["all_match"]==0:
+
+              print(
+                  "::warning::No fully matched historical snapshots"
+              )
+
+          PY
+
+      - name: Upload oscillator history audit
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: market-oscillator-history-audit
+          path: output/
+          retention-days: 30
+          if-no-files-found: warn
