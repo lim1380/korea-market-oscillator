@@ -1,0 +1,393 @@
+name: VCP Sector Backtest
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: vcp-sector-backtest
+  cancel-in-progress: false
+
+jobs:
+  sector:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout verified market baseline
+        uses: actions/checkout@v4
+        with:
+          ref: 6b61848f6dc680ade6fca1b75b7fedef07470853
+          persist-credentials: false
+
+      - name: Checkout reconstructed sector history
+        uses: actions/checkout@v4
+        with:
+          ref: group-history-rebuilt
+          path: history
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download verified VCP results
+        uses: actions/download-artifact@v4
+        with:
+          name: vcp-backtest-results
+          github-token: ${{ github.token }}
+          run-id: 50043322694
+          path: input
+
+      - name: Run sector filter comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export PYTHONPATH="$GITHUB_WORKSPACE/scripts"
+
+          mkdir -p output
+
+          python - <<'PY'
+          import csv
+          import gzip
+          import json
+          import os
+
+          from pathlib import Path
+          from collections import defaultdict
+          from statistics import mean, median
+
+          from backtest_data_audit import (
+              DATASET,
+              REBUILT,
+              read_record
+          )
+
+          def rows(p):
+
+              op = gzip.open if p.suffix == ".gz" else open
+
+              with op(
+                  p,
+                  "rt",
+                  encoding="utf-8-sig",
+                  newline=""
+              ) as f:
+
+                  yield from csv.DictReader(f)
+
+          data = Path("data/v2")
+
+          base = (
+              Path("history/datasets")
+              / DATASET
+              / "days"
+          )
+
+          out = Path("output")
+
+          sector = {
+              (
+                  r["market"] + ":" + r["code"],
+                  r["name"]
+              ): r["sector"]
+              for r in rows(data / "sectors.csv")
+          }
+
+          days = defaultdict(list)
+
+          for r in rows(Path("input/events.csv")):
+
+              if r["cohort"] == "V2_QUALITY_PASS":
+                  days[r["date"]].append(r)
+
+          groups = defaultdict(list)
+
+          details = []
+
+          for d, signals in sorted(days.items()):
+
+              p = base / (d + ".json.gz")
+
+              scores = {}
+
+              if p.exists():
+
+                  x = read_record(
+                      p,
+                      d,
+                      REBUILT
+                  )["data"]
+
+                  if x["dataset"] != DATASET:
+                      raise ValueError(d)
+
+                  for item in x["sectors"]:
+
+                      m = (
+                          item["periods"].get("3m")
+                          or {}
+                      )
+
+                      if m.get("eligible"):
+
+                          scores[item["sector"]] = (
+                              m.get("rs")
+                          )
+
+              names = {
+                  r["key"]: r["name"]
+                  for r in rows(
+                      data / "days" / (d + ".csv.gz")
+                  )
+              }
+
+              for r in signals:
+
+                  k = r["key"]
+
+                  s = sector.get(
+                      (k, names[k])
+                  )
+
+                  rs = scores.get(s)
+
+                  if rs is None:
+                      tag = "UNKNOWN"
+
+                  elif rs >= 80:
+                      tag = "LEADER"
+
+                  else:
+                      tag = "OTHER"
+
+                  groups[tag].append(r)
+
+                  details.append({
+                      **r,
+                      "name": names[k],
+                      "sector": s,
+                      "sector_rs_3m": rs,
+                      "sector_group": tag,
+                      "history_available": p.exists()
+                  })
+
+          total = sum(
+              map(len, groups.values())
+          )
+
+          if total != 796:
+
+              raise ValueError(
+                  f"Unexpected signal count: {total}"
+              )
+
+          if not all(
+              any(
+                  r["status_21"] == "ok"
+                  for r in groups[t]
+              )
+              for t in ("LEADER", "OTHER")
+          ):
+
+              raise ValueError(
+                  "Empty comparison group"
+              )
+
+          groups["ALL"] = [
+              r
+              for tag in (
+                  "LEADER",
+                  "OTHER",
+                  "UNKNOWN"
+              )
+              for r in groups[tag]
+          ]
+
+          result = []
+
+          for tag in (
+              "ALL",
+              "LEADER",
+              "OTHER",
+              "UNKNOWN"
+          ):
+
+              a = groups[tag]
+
+              for h in (5, 10, 21, 63):
+
+                  ok = [
+                      r for r in a
+                      if r[f"status_{h}"] == "ok"
+                  ]
+
+                  v = [
+                      float(r[f"return_pct_{h}"])
+                      for r in ok
+                  ]
+
+                  mae = [
+                      float(r[f"mae_pct_{h}"])
+                      for r in ok
+                  ]
+
+                  row = {
+                      "group": tag,
+                      "horizon": h,
+                      "signals": len(a),
+                      "valid": len(v),
+                      "excluded": len(a) - len(v),
+                      "win_pct": (
+                          100 * mean(x > 0 for x in v)
+                          if v else None
+                      ),
+                      "mean_pct": (
+                          mean(v) if v else None
+                      ),
+                      "median_pct": (
+                          median(v) if v else None
+                      ),
+                      "mean_mae_pct": (
+                          mean(mae) if mae else None
+                      ),
+                      "drawdown_5_pct": (
+                          100 * mean(x <= -5 for x in mae)
+                          if mae else None
+                      )
+                  }
+
+                  result.append(row)
+
+                  if h == 21:
+                      print(row, flush=True)
+
+          baseline = next(
+              r for r in result
+              if r["group"] == "ALL"
+              and r["horizon"] == 21
+          )
+
+          if baseline["valid"] != 786:
+              raise ValueError(
+                  "Baseline trade count mismatch"
+              )
+
+          if abs(
+              baseline["mean_pct"]
+              - 2.056488082346164
+          ) > 0.000001:
+
+              raise ValueError(
+                  "Baseline return mismatch"
+              )
+
+          def save_csv(path, records):
+
+              with path.open(
+                  "w",
+                  encoding="utf-8-sig",
+                  newline=""
+              ) as f:
+
+                  writer = csv.DictWriter(
+                      f,
+                      fieldnames=list(records[0])
+                  )
+
+                  writer.writeheader()
+                  writer.writerows(records)
+
+          save_csv(
+              out / "sector_summary.csv",
+              result
+          )
+
+          save_csv(
+              out / "sector_events.csv",
+              details
+          )
+
+          report = {
+              "step": "10-C1",
+              "source_run": 50043322694,
+              "dataset": DATASET,
+              "sector_period": "3m",
+              "sector_threshold": 80,
+              "signals": total,
+              "mapping_basis": REBUILT,
+              "strict_pit_certified": False,
+              "research_only": True,
+              "results": result
+          }
+
+          (out / "sector_report.json").write_text(
+              json.dumps(
+                  report,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          with open(
+              os.environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8"
+          ) as f:
+
+              print(
+                  "## STEP 10-C1 Sector Backtest",
+                  file=f
+              )
+
+              print("", file=f)
+
+              print(
+                  "Research only - reconstructed sector mapping",
+                  file=f
+              )
+
+              print("", file=f)
+
+              print(
+                  "| Group | Days | N | Win % | Mean % | MAE % |",
+                  file=f
+              )
+
+              print(
+                  "|---|---:|---:|---:|---:|---:|",
+                  file=f
+              )
+
+              for r in result:
+
+                  if not r["valid"]:
+                      continue
+
+                  print(
+                      f"| {r['group']} "
+                      f"| {r['horizon']} "
+                      f"| {r['valid']} "
+                      f"| {r['win_pct']:.2f} "
+                      f"| {r['mean_pct']:.2f} "
+                      f"| {r['mean_mae_pct']:.2f} |",
+                      file=f
+                  )
+
+          print("STEP 10-C1 PASS")
+
+          PY
+
+      - name: Upload sector backtest results
+        uses: actions/upload-artifact@v4
+        with:
+          name: vcp-sector-backtest-results
+          path: output/
+          retention-days: 30
+          if-no-files-found: error
