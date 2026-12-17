@@ -1,0 +1,426 @@
+name: VCP Sector Stability Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: vcp-sector-stability
+  cancel-in-progress: false
+
+jobs:
+  stability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install 'numpy>=1.26,<3' 'pandas>=2.1,<3'
+
+      - name: Download STEP 10-C4 results
+        uses: actions/download-artifact@v4
+        with:
+          name: vcp-sector-flow-results
+          github-token: ${{ github.token }}
+          run-id: 50047291314
+          path: input
+
+      - name: Run stability audit
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p output
+
+          python - <<'PY'
+          import pandas as pd
+          import numpy as np
+          import json
+          import os
+
+          from pathlib import Path
+
+          output = Path("output")
+
+          v = pd.read_csv(
+              "input/flow_detail.csv"
+          )
+
+          ref = pd.read_csv(
+              "input/flow_comparison.csv"
+          )
+
+          if (
+              len(v) != 718
+              or len(ref) != 9
+              or v.duplicated(["date","key"]).any()
+          ):
+
+              raise ValueError(
+                  "Input mismatch"
+              )
+
+          v["year"] = v.date // 10000
+
+          rows = []
+          sector_rows = []
+
+          for r in ref.itertuples():
+
+              t = v[
+                  v[r.rs] >= r.threshold
+              ].dropna(
+                  subset=["breadth","turn"]
+              ).copy()
+
+              a = t.breadth > 0
+              b = t.turn > 0
+
+              t["hit"] = {
+                  "BREADTH":a,
+                  "TURNOVER":b,
+                  "BOTH":a & b
+              }[r.rule]
+
+              for y in [0,2024,2025,2026]:
+
+                  q = t if not y else t[t.year==y]
+
+                  x = q[q.hit]
+
+                  u = x.return_pct_21
+
+                  w = q[~q.hit].return_pct_21
+
+                  if not y:
+
+                      if (
+                          len(u) != r.pass_n
+                          or len(w) != r.fail_n
+                      ):
+
+                          raise ValueError(
+                              "STEP 10-C4 count mismatch"
+                          )
+
+                      np.testing.assert_allclose(
+                          [
+                              u.mean(),
+                              w.mean(),
+                              u.mean()-w.mean(),
+                              u.median(),
+                              100*(u>0).mean(),
+                              x.mae_pct_21.mean()
+                          ],
+                          [
+                              r.pass_mean_pct,
+                              r.fail_mean_pct,
+                              r.gap_pp,
+                              r.pass_median_pct,
+                              r.pass_win_pct,
+                              r.pass_mae_pct
+                          ],
+                          atol=1e-8,
+                          rtol=0
+                      )
+
+                  top = (
+                      x.sector.value_counts().index[0]
+                      if len(x) else None
+                  )
+
+                  rest = q[q.sector!=top]
+
+                  j = rest[rest.hit].return_pct_21
+                  k = rest[~rest.hit].return_pct_21
+
+                  trimmed = (
+                      u.sort_values()
+                      .iloc[:-3]
+                  )
+
+                  day_returns = (
+                      x.groupby("date")
+                      .return_pct_21.mean()
+                  )
+
+                  if len(q):
+
+                      pair = (
+                          q.groupby(["date","hit"])
+                          .return_pct_21.mean()
+                          .unstack()
+                          .reindex(columns=[False,True])
+                          .dropna()
+                      )
+
+                      matched = (
+                          pair[True]-pair[False]
+                      )
+
+                  else:
+
+                      matched = pd.Series(
+                          dtype=float
+                      )
+
+                  rows.append(dict(
+
+                      rs=r.rs,
+                      threshold=r.threshold,
+                      rule=r.rule,
+                      year=y or "ALL",
+
+                      pass_n=len(u),
+                      fail_n=len(w),
+
+                      unique_dates=x.date.nunique(),
+
+                      unique_stocks=x.key.nunique(),
+
+                      unique_sectors=x.sector.nunique(),
+
+                      avg_pct=u.mean(),
+                      other_pct=w.mean(),
+
+                      gap_pp=u.mean()-w.mean(),
+
+                      median_pct=u.median(),
+
+                      win_pct=100*(u>0).mean(),
+
+                      mae_pct=x.mae_pct_21.mean(),
+
+                      ex_top3_pct=trimmed.mean(),
+
+                      equal_date_pct=day_returns.mean(),
+
+                      top_sector=top,
+
+                      top_sector_share_pct=(
+                          100*(x.sector==top).mean()
+                      ),
+
+                      ex_sector_n=len(j),
+
+                      ex_sector_pct=j.mean(),
+
+                      ex_sector_other_pct=k.mean(),
+
+                      ex_sector_gap_pp=(
+                          j.mean()-k.mean()
+                      ),
+
+                      matched_dates=len(matched),
+
+                      matched_gap_pp=matched.mean()
+
+                  ))
+
+                  if not y:
+
+                      for sector in sorted(
+                          q.sector.dropna().unique()
+                      ):
+
+                          remain = q[
+                              q.sector != sector
+                          ]
+
+                          pa = remain[
+                              remain.hit
+                          ].return_pct_21
+
+                          fa = remain[
+                              ~remain.hit
+                          ].return_pct_21
+
+                          sector_rows.append(dict(
+
+                              rs=r.rs,
+
+                              threshold=r.threshold,
+
+                              rule=r.rule,
+
+                              excluded_sector=sector,
+
+                              pass_n=len(pa),
+
+                              fail_n=len(fa),
+
+                              pass_mean_pct=pa.mean(),
+
+                              fail_mean_pct=fa.mean(),
+
+                              gap_pp=(
+                                  pa.mean()-fa.mean()
+                              )
+
+                          ))
+
+          out = pd.DataFrame(rows)
+
+          sectors = pd.DataFrame(
+              sector_rows
+          )
+
+          if len(out) != 36:
+
+              raise ValueError(
+                  "Expected 36 stability rows"
+              )
+
+          if sectors.empty:
+
+              raise ValueError(
+                  "Empty sector sensitivity report"
+              )
+
+          overall = out[
+              out.year == "ALL"
+          ].copy()
+
+          annual = out[
+              out.year != "ALL"
+          ].copy()
+
+          out.to_csv(
+              output / "stability_all.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          overall.to_csv(
+              output / "stability_summary.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          annual.to_csv(
+              output / "stability_annual.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          sectors.to_csv(
+              output / "leave_one_sector_out.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          report = {
+              "step":"10-C5",
+              "source_run":50047291314,
+              "input_events":len(v),
+              "strategies":len(overall),
+              "annual_rows":len(annual),
+              "sector_sensitivity_rows":len(sectors),
+              "baseline_verified":True,
+              "strict_pit_certified":False,
+              "out_of_sample_verified":False,
+              "research_only":True,
+              "limitations":[
+                  "Current sector mapping reconstruction",
+                  "Overlapping holding periods",
+                  "Repeated strategy selection",
+                  "Partial 2024 sample",
+                  "No independent holdout period"
+              ],
+              "results":json.loads(
+                  out.to_json(orient="records")
+              )
+          }
+
+          (
+              output / "stability_report.json"
+          ).write_text(
+              json.dumps(
+                  report,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          print("="*70)
+          print("STEP 10-C5 STABILITY AUDIT")
+          print("="*70)
+
+          print(
+              overall.round(3).to_string(
+                  index=False
+              )
+          )
+
+          print(
+              annual.round(3).to_string(
+                  index=False
+              )
+          )
+
+          with open(
+              os.environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8"
+          ) as f:
+
+              print(
+                  "## STEP 10-C5 Stability Audit",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  "Research only - no independent holdout",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  "| RS | Cut | Rule | N | Win % | Mean % | Ex Top3 % | Ex Sector Gap pp |",
+                  file=f
+              )
+
+              print(
+                  "|---|---:|---|---:|---:|---:|---:|---:|",
+                  file=f
+              )
+
+              for r in overall.itertuples():
+
+                  print(
+                      f"| {r.rs} "
+                      f"| {r.threshold} "
+                      f"| {r.rule} "
+                      f"| {r.pass_n} "
+                      f"| {r.win_pct:.2f} "
+                      f"| {r.avg_pct:.2f} "
+                      f"| {r.ex_top3_pct:.2f} "
+                      f"| {r.ex_sector_gap_pp:.2f} |",
+                      file=f
+                  )
+
+          print("STEP 10-C4 BASELINE PASS")
+          print("STEP 10-C5 PASS")
+
+          PY
+
+      - name: Upload stability audit
+        uses: actions/upload-artifact@v4
+        with:
+          name: vcp-sector-stability-results
+          path: output/
+          retention-days: 30
+          if-no-files-found: error
