@@ -1,0 +1,476 @@
+name: VCP Theme Period Backtest
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: vcp-theme-period
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout verified source
+        uses: actions/checkout@v4
+        with:
+          ref: 6da75f1f6235aed6b1cab1d5c706ad425b7a379c
+          persist-credentials: false
+
+      - name: Checkout reconstructed history
+        uses: actions/checkout@v4
+        with:
+          ref: group-history-rebuilt
+          path: history
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install 'numpy>=1.26,<3' 'pandas>=2.1,<3'
+
+      - name: Download STEP 10-D1 results
+        uses: actions/download-artifact@v4
+        with:
+          name: vcp-theme-backtest-results
+          github-token: ${{ github.token }}
+          run-id: 50048567110
+          path: input
+
+      - name: Compare theme RS periods
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export PYTHONPATH="$GITHUB_WORKSPACE/scripts"
+
+          mkdir -p output
+
+          python - <<'PY'
+          import pandas as pd
+          import numpy as np
+          import json
+          import os
+
+          from pathlib import Path
+
+          from backtest_data_audit import (
+              DATASET,
+              REBUILT,
+              read_record
+          )
+
+          output = Path("output")
+
+          v = pd.read_csv(
+              "input/theme_detail.csv",
+              dtype={"date":str}
+          )
+
+          m = pd.read_csv(
+              "input/theme_membership.csv",
+              dtype={
+                  "date":str,
+                  "theme_id":str
+              }
+          )
+
+          keys = ["date","key"]
+
+          if (
+              len(v) != 796
+              or len(m) != 1315
+              or v.duplicated(keys).any()
+              or m.duplicated(
+                  keys+["theme_id"]
+              ).any()
+          ):
+
+              raise ValueError(
+                  "STEP 10-D1 source mismatch"
+              )
+
+          periods = [
+              "1m",
+              "3m",
+              "6m",
+              "12m"
+          ]
+
+          root = (
+              Path("history/datasets")
+              / DATASET
+              / "days"
+          )
+
+          for day, block in m.groupby("date"):
+
+              x = read_record(
+                  root / (day+".json.gz"),
+                  day,
+                  REBUILT
+              )["data"]
+
+              if (
+                  x["dataset"] != DATASET
+                  or str(x["theme_snapshot_date"])
+                  != "20261208"
+              ):
+
+                  raise ValueError(day)
+
+              groups = {
+                  str(s["theme_id"]):s
+                  for s in x["themes"]["all"]
+              }
+
+              for i,r in block.iterrows():
+
+                  s = groups[r.theme_id]
+
+                  if r.key not in s["member_keys"]:
+
+                      raise ValueError(
+                          (day,r.key)
+                      )
+
+                  for p in periods:
+
+                      info = (
+                          s["periods"].get(p)
+                          or {}
+                      )
+
+                      m.at[i,p] = (
+                          info.get("rs")
+                          if info.get("eligible")
+                          else None
+                      )
+
+          if not m["1m"].eq(
+              m.theme_rs_1m
+          ).all():
+
+              raise ValueError(
+                  "STEP 10-D1 RS mismatch"
+              )
+
+          print("STEP 10-D1 BASELINE PASS")
+
+          common = m.dropna(
+              subset=periods
+          ).copy()
+
+          if common.empty:
+
+              raise ValueError(
+                  "No common theme records"
+              )
+
+          common.to_csv(
+              output / "common_membership.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          agg = (
+              common.groupby(keys)[periods]
+              .agg(["max","median","mean"])
+          )
+
+          agg.columns = [
+              "_".join(c)
+              for c in agg.columns
+          ]
+
+          agg["n_themes"] = (
+              common.groupby(keys).size()
+          )
+
+          t = v.join(
+              agg,
+              on=keys,
+              validate="one_to_one"
+          )
+
+          t.to_csv(
+              output / "theme_period_detail.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          t = t[
+              t.n_themes.notna()
+          ].copy()
+
+          print("SOURCE SIGNALS:",len(v))
+          print("SOURCE MEMBERSHIPS:",len(m))
+          print("COMMON MEMBERSHIPS:",len(common))
+          print("COMMON SIGNALS:",len(t))
+
+          rows = []
+
+          for h in (5,10,21,63):
+
+              b = t[
+                  t[f"status_{h}"] == "ok"
+              ]
+
+              for p in periods:
+
+                  for rule in (
+                      "max",
+                      "median",
+                      "mean"
+                  ):
+
+                      g = b[
+                          p+"_"+rule
+                      ] >= 80
+
+                      r = b[f"return_pct_{h}"]
+
+                      a = r[g]
+                      c = r[~g]
+
+                      mae = b[f"mae_pct_{h}"]
+
+                      z = (
+                          r.groupby([b.date,g])
+                          .mean()
+                          .unstack()
+                          .reindex(columns=[False,True])
+                          .dropna()
+                      )
+
+                      delta = z[True]-z[False]
+
+                      rows.append(dict(
+
+                          period=p,
+
+                          rule=rule,
+
+                          horizon=h,
+
+                          pass_n=len(a),
+
+                          fail_n=len(c),
+
+                          pass_mean_pct=a.mean(),
+
+                          fail_mean_pct=c.mean(),
+
+                          gap_pp=a.mean()-c.mean(),
+
+                          pass_median_pct=a.median(),
+
+                          fail_median_pct=c.median(),
+
+                          pass_win_pct=(
+                              100*(a>0).mean()
+                          ),
+
+                          fail_win_pct=(
+                              100*(c>0).mean()
+                          ),
+
+                          pass_mae_pct=mae[g].mean(),
+
+                          fail_mae_pct=mae[~g].mean(),
+
+                          ex_top3_pct=(
+                              a.sort_values()
+                              .iloc[:-3]
+                              .mean()
+                          ),
+
+                          avg_theme_count=(
+                              b.loc[g,"n_themes"]
+                              .mean()
+                          ),
+
+                          matched_dates=len(z),
+
+                          matched_pass_pct=(
+                              z[True].mean()
+                          ),
+
+                          matched_fail_pct=(
+                              z[False].mean()
+                          ),
+
+                          matched_gap_pp=delta.mean(),
+
+                          matched_median_gap_pp=(
+                              delta.median()
+                          ),
+
+                          matched_outperform_pct=(
+                              100*(delta>0).mean()
+                              if len(delta) else None
+                          )
+
+                      ))
+
+          out = pd.DataFrame(rows)
+
+          if len(out) != 48:
+
+              raise ValueError(
+                  "Expected 48 comparisons"
+              )
+
+          if (
+              out.pass_n.sum() == 0
+              or out.fail_n.sum() == 0
+          ):
+
+              raise ValueError(
+                  "Insufficient theme signals"
+              )
+
+          out.to_csv(
+              output / "theme_period_comparison.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          review = out[
+              out.horizon == 21
+          ].sort_values(
+              "matched_gap_pp",
+              ascending=False
+          )
+
+          review.to_csv(
+              output / "theme_period_21d.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          report = {
+              "step":"10-D2",
+              "source_run":50048567110,
+              "dataset":DATASET,
+              "signals":len(v),
+              "common_signals":len(t),
+              "source_memberships":len(m),
+              "common_memberships":len(common),
+              "comparisons":len(out),
+              "threshold":80,
+              "theme_snapshot":"20261208",
+              "mapping_basis":REBUILT,
+              "strict_pit_certified":False,
+              "research_only":True,
+              "results":json.loads(
+                  out.to_json(orient="records")
+              )
+          }
+
+          (
+              output / "theme_period_report.json"
+          ).write_text(
+              json.dumps(
+                  report,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          print("="*70)
+          print("STEP 10-D2 THEME PERIOD")
+          print("="*70)
+
+          print(
+              review.round(3).to_string(
+                  index=False
+              )
+          )
+
+          with open(
+              os.environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8"
+          ) as f:
+
+              print(
+                  "## STEP 10-D2 Theme Period",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  f"Common signals: {len(t)} / {len(v)}",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  "Research only - reconstructed theme mapping",
+                  file=f
+              )
+
+              for h in (5,10,21,63):
+
+                  print("",file=f)
+
+                  print(
+                      f"### {h} Trading Days",
+                      file=f
+                  )
+
+                  print("",file=f)
+
+                  print(
+                      "| RS | Rule | N | Win % | Mean % | MAE % | Gap pp | Matched pp |",
+                      file=f
+                  )
+
+                  print(
+                      "|---|---|---:|---:|---:|---:|---:|---:|",
+                      file=f
+                  )
+
+                  view = out[
+                      out.horizon == h
+                  ]
+
+                  for r in view.itertuples():
+
+                      print(
+                          f"| {r.period} "
+                          f"| {r.rule} "
+                          f"| {r.pass_n} "
+                          f"| {r.pass_win_pct:.2f} "
+                          f"| {r.pass_mean_pct:.2f} "
+                          f"| {r.pass_mae_pct:.2f} "
+                          f"| {r.gap_pp:.2f} "
+                          f"| {r.matched_gap_pp:.2f} |",
+                          file=f
+                      )
+
+          print("STEP 10-D2 PASS")
+
+          PY
+
+      - name: Upload theme period results
+        uses: actions/upload-artifact@v4
+        with:
+          name: vcp-theme-period-results
+          path: output/
+          retention-days: 30
+          if-no-files-found: error
