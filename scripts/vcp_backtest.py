@@ -121,7 +121,6 @@ def quality_report(dates, keys, frames, bad):
         rows.append(row)
     return rows
 
-
 def prepare(raw):
     quality_bad = quality_mask(raw)
     c = raw['close'].where(raw['close']>0)
@@ -135,20 +134,59 @@ def prepare(raw):
 
     mismatch = (ratio-1).abs()>.005
 
-    shares_changed = (
-        raw['shares']/raw['shares'].shift()-1
-    ).abs()>.005
+    # STEP 10-B3
+    # Corporate action classification
 
-    known = mismatch & shares_changed
+    shares = raw['shares']
+    prior = shares.shift()
 
-    unknown = (
-        (mismatch & ~shares_changed)
-        | ((c/prev-1).abs()>.35)&ratio.isna()
+    share_ratio = (shares / prior).where(
+        (shares > 0) & (prior > 0)
     )
 
+    changed = (share_ratio - 1).abs() > .005
+
+    inverse = mismatch & changed & (
+        (ratio * share_ratio - 1).abs() <= .01
+    )
+
+    mixed = mismatch & changed & ~inverse
+
+    no_ref = ratio.isna() & (
+        (c / prev - 1).abs() > .35
+    )
+
+    # Proxy adjustment only.
+    # Corporate actions remain unconfirmed.
+
+    known = inverse
+
+    unknown = (
+        (mismatch & ~inverse)
+        | no_ref
+    )
+
+    print("STEP 10-B3", {
+        "INVERSE": int(
+            inverse.to_numpy().sum()
+        ),
+        "MIXED": int(
+            mixed.to_numpy().sum()
+        ),
+        "REF_ONLY": int(
+            (mismatch & ~changed).to_numpy().sum()
+        ),
+        "NO_REF": int(
+            no_ref.to_numpy().sum()
+        )
+    }, flush=True)
+
     # Forward cumulative adjustment.
-    # No corporate-action factors from future dates.
-    factor = ratio.where(known,1.).cumprod()
+    # No future corporate-action factors.
+
+    factor = ratio.where(
+        known,1.
+    ).cumprod()
 
     C = c/factor
 
@@ -163,13 +201,19 @@ def prepare(raw):
     V = raw['volume']*factor
 
     out = dict(
-        C=C,H=H,L=L,V=V,F=factor,
+        C=C,
+        H=H,
+        L=L,
+        V=V,
+        F=factor,
         known=known,
         unknown=unknown,
         quality_bad=quality_bad,
+
         hi=H.rolling(
             252,min_periods=252
         ).max(),
+
         lo=L.rolling(
             252,min_periods=252
         ).min()
@@ -184,6 +228,7 @@ def prepare(raw):
         k:v.to_numpy()
         for k,v in out.items()
     }
+
 
 
 def ranks_at(i, raw, a):
