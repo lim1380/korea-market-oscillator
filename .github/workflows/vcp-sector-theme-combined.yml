@@ -1,0 +1,530 @@
+name: VCP Sector Theme Combined
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: vcp-sector-theme-combined
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install 'numpy>=1.26,<3' 'pandas>=2.1,<3'
+
+      - name: Download verified sector data
+        uses: actions/download-artifact@v4
+        with:
+          name: vcp-sector-flow-results
+          github-token: ${{ github.token }}
+          run-id: 50047291314
+          path: c4
+
+      - name: Download verified theme roles
+        uses: actions/download-artifact@v4
+        with:
+          name: vcp-theme-role-results
+          github-token: ${{ github.token }}
+          run-id: 50077434740
+          path: d3
+
+      - name: Download verified theme flow
+        uses: actions/download-artifact@v4
+        with:
+          name: vcp-theme-flow-results
+          github-token: ${{ github.token }}
+          run-id: 50078250136
+          path: d4
+
+      - name: Run combined strategy backtest
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p output
+
+          python - <<'PY'
+          import pandas as pd
+          import numpy as np
+          import json
+          import os
+
+          from pathlib import Path
+
+          output = Path("output")
+
+          keys = ["date","key"]
+
+          s = pd.read_csv(
+              "c4/flow_detail.csv"
+          )
+
+          v = pd.read_csv(
+              "d3/theme_role_detail.csv"
+          )
+
+          t = pd.read_csv(
+              "d4/theme_flow_detail.csv"
+          )
+
+          if (
+              len(s),
+              len(v),
+              len(t)
+          ) != (718,465,180):
+
+              raise ValueError(
+                  "Source mismatch"
+              )
+
+          if any(
+              x.duplicated(keys).any()
+              for x in (s,v,t)
+          ):
+
+              raise ValueError(
+                  "Duplicate signal"
+              )
+
+          cols = keys+[
+              "breadth",
+              "turn",
+              "theme_name",
+              "return_pct_21"
+          ]
+
+          v = v.merge(
+              t[cols],
+              on=keys,
+              how="left",
+              validate="1:1",
+              indicator=True
+          )
+
+          if not (
+              v["6m_max"]>=80
+          ).equals(
+              v["_merge"]=="both"
+          ):
+
+              raise ValueError(
+                  "Theme mismatch"
+              )
+
+          np.testing.assert_allclose(
+              v.return_pct_21_x[
+                  v["6m_max"]>=80
+              ],
+              v.return_pct_21_y[
+                  v["6m_max"]>=80
+              ]
+          )
+
+          v = v.rename(
+              columns={
+                  "6m":"sector_rs",
+                  "return_pct_21_x":"ret",
+                  "breadth":"tb",
+                  "turn":"tt"
+              }
+          )
+
+          q = v.merge(
+              s[
+                  keys+[
+                      "6m",
+                      "breadth",
+                      "turn",
+                      "return_pct_21"
+                  ]
+              ],
+              on=keys,
+              validate="1:1"
+          )
+
+          np.testing.assert_allclose(
+              q.ret,
+              q.return_pct_21
+          )
+
+          np.testing.assert_allclose(
+              q.sector_rs,
+              q["6m"]
+          )
+
+          if len(q)!=453:
+
+              raise ValueError(
+                  "Common sample mismatch"
+              )
+
+          a = q.sector_rs>=90
+
+          b = q["6m_max"]>=80
+
+          if (
+              q[["breadth","turn"]]
+              .isna().any().any()
+              or q.loc[b,["tb","tt"]]
+              .isna().any().any()
+          ):
+
+              raise ValueError(
+                  "Missing flow"
+              )
+
+          q["sector_pass"] = (
+              a
+              & (q.breadth>0)
+              & (q.turn>0)
+          )
+
+          q["theme_pass"] = (
+              b
+              & (q.tb>0)
+              & (q.tt>0)
+          )
+
+          q["both_rs"] = a & b
+
+          q["both_pass"] = (
+              q.sector_pass
+              & q.theme_pass
+          )
+
+          q["exclusive_group"] = np.select(
+              [
+                  q.both_pass,
+                  q.sector_pass & ~q.theme_pass,
+                  ~q.sector_pass & q.theme_pass
+              ],
+              [
+                  "BOTH",
+                  "SECTOR_ONLY",
+                  "THEME_ONLY"
+              ],
+              default="NEITHER"
+          )
+
+          expected = {
+              "BOTH":19,
+              "SECTOR_ONLY":21,
+              "THEME_ONLY":34,
+              "NEITHER":379
+          }
+
+          actual = (
+              q.exclusive_group
+              .value_counts()
+              .to_dict()
+          )
+
+          if actual != expected:
+
+              raise ValueError(
+                  f"Exclusive group mismatch: {actual}"
+              )
+
+          print("BASELINE CHECK PASS")
+          print("COMMON SIGNALS:",len(q))
+
+          rows = []
+
+          strategies = {
+              "ALL":q.ret.notna(),
+              "SECTOR":q.sector_pass,
+              "THEME":q.theme_pass,
+              "BOTH_RS":q.both_rs,
+              "BOTH":q.both_pass,
+              "SECTOR_ONLY":(
+                  q.exclusive_group=="SECTOR_ONLY"
+              ),
+              "THEME_ONLY":(
+                  q.exclusive_group=="THEME_ONLY"
+              ),
+              "NEITHER":(
+                  q.exclusive_group=="NEITHER"
+              )
+          }
+
+          for label,g in strategies.items():
+
+              for y in [0,2024,2025,2026]:
+
+                  u = (
+                      q if not y
+                      else q[q.date//10000==y]
+                  )
+
+                  f = g.loc[u.index]
+
+                  x = u[f]
+
+                  r = x.ret
+
+                  z = (
+                      u.ret.groupby([u.date,f])
+                      .mean()
+                      .unstack()
+                      .reindex(columns=[False,True])
+                      .dropna()
+                  )
+
+                  delta = z[True]-z[False]
+
+                  rows.append(dict(
+
+                      rule=label,
+
+                      year=y or "ALL",
+
+                      n=len(r),
+
+                      dates=x.date.nunique(),
+
+                      stocks=x.key.nunique(),
+
+                      sectors=x.sector.nunique(),
+
+                      avg_pct=r.mean(),
+
+                      median_pct=r.median(),
+
+                      win_pct=100*(r>0).mean(),
+
+                      mae_pct=x.mae_pct_21.mean(),
+
+                      dd5_pct=(
+                          100*(
+                              x.mae_pct_21<=-5
+                          ).mean()
+                      ),
+
+                      ex_top3_pct=(
+                          r.sort_values()
+                          .iloc[:-3]
+                          .mean()
+                      ),
+
+                      equal_date_pct=(
+                          x.groupby("date")
+                          .ret.mean().mean()
+                      ),
+
+                      matched_dates=len(z),
+
+                      matched_gap_pp=(
+                          delta.mean()
+                      ),
+
+                      matched_median_gap_pp=(
+                          delta.median()
+                      )
+
+                  ))
+
+          out = pd.DataFrame(rows)
+
+          if len(out)!=32:
+
+              raise ValueError(
+                  "Expected 32 result rows"
+              )
+
+          overall = out[
+              out.year=="ALL"
+          ].copy()
+
+          annual = out[
+              out.year!="ALL"
+          ].copy()
+
+          overall.to_csv(
+              output/"combined_summary.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          annual.to_csv(
+              output/"combined_annual.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          q.to_csv(
+              output/"combined_signals.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          q[q.both_pass].to_csv(
+              output/"combined_top_signals.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          sensitivity = []
+
+          for label in (
+              "SECTOR",
+              "THEME",
+              "BOTH_RS",
+              "BOTH"
+          ):
+
+              group = q[strategies[label]]
+
+              for sector in sorted(
+                  group.sector.dropna().unique()
+              ):
+
+                  remain = group[
+                      group.sector!=sector
+                  ]
+
+                  sensitivity.append(dict(
+                      rule=label,
+                      excluded_sector=sector,
+                      remaining_n=len(remain),
+                      mean_pct=remain.ret.mean(),
+                      median_pct=remain.ret.median(),
+                      win_pct=100*(
+                          remain.ret>0
+                      ).mean()
+                  ))
+
+          pd.DataFrame(sensitivity).to_csv(
+              output/"combined_sensitivity.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          report = {
+              "step":"10-D5",
+              "sector_run":50047291314,
+              "theme_role_run":50077434740,
+              "theme_flow_run":50078250136,
+              "common_signals":len(q),
+              "holding_sessions":21,
+              "sector_rs_threshold":90,
+              "theme_rs_threshold":80,
+              "exclusive_groups":actual,
+              "strict_pit_certified":False,
+              "out_of_sample_verified":False,
+              "research_only":True,
+              "limitations":[
+                  "Current mapping reconstruction",
+                  "Overlapping holding periods",
+                  "Small combined signal sample",
+                  "Repeated parameter selection",
+                  "No independent holdout"
+              ],
+              "results":json.loads(
+                  out.to_json(
+                      orient="records"
+                  )
+              )
+          }
+
+          (
+              output/"combined_report.json"
+          ).write_text(
+              json.dumps(
+                  report,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          print("="*70)
+          print("STEP 10-D5 COMBINED RESULTS")
+          print("="*70)
+
+          print(
+              overall.round(3).to_string(
+                  index=False
+              )
+          )
+
+          print(
+              annual.round(3).to_string(
+                  index=False
+              )
+          )
+
+          with open(
+              os.environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8"
+          ) as f:
+
+              print(
+                  "## STEP 10-D5 Combined Strategy",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  f"Common signals: {len(q)}",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  "Research only - no independent holdout",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  "| Strategy | N | Win % | Mean % | Median % | MAE % | Ex Top3 % |",
+                  file=f
+              )
+
+              print(
+                  "|---|---:|---:|---:|---:|---:|---:|",
+                  file=f
+              )
+
+              for r in overall.itertuples():
+
+                  print(
+                      f"| {r.rule} "
+                      f"| {r.n} "
+                      f"| {r.win_pct:.2f} "
+                      f"| {r.avg_pct:.2f} "
+                      f"| {r.median_pct:.2f} "
+                      f"| {r.mae_pct:.2f} "
+                      f"| {r.ex_top3_pct:.2f} |",
+                      file=f
+                  )
+
+          print("STEP 10-D5 PASS")
+
+          PY
+
+      - name: Upload combined strategy results
+        uses: actions/upload-artifact@v4
+        with:
+          name: vcp-sector-theme-combined-results
+          path: output/
+          retention-days: 30
+          if-no-files-found: error
