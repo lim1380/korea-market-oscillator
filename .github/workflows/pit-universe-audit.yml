@@ -1,0 +1,133 @@
+name: PIT Universe Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pit-universe-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout market data
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Audit historical universe and corporate actions
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export PYTHONPATH="$GITHUB_WORKSPACE/scripts"
+
+          python - <<'PY'
+          import csv, gzip, os
+          from pathlib import Path
+          from collections import Counter
+          from backtest_data_audit import START, load, sessions, audit_raw, number, positive
+
+          root = Path("data/v2")
+          paths = sorted((root / "days").glob("*.csv.gz"))
+          days = [p.name[:-7] for p in paths]
+
+          if not days or days != sessions(START, days[-1], set(load(root / "holidays.json"))):
+              raise ValueError("Check trading calendar")
+
+          raw, daily = audit_raw(paths, {})
+          counts = Counter()
+          prev, seen = {}, set()
+
+          out = Path(os.environ["RUNNER_TEMP"]) / "events.csv"
+
+          with out.open("w", encoding="utf-8-sig", newline="") as f:
+              w = csv.writer(f)
+              w.writerow([
+                  "day", "key", "event",
+                  "prev_close", "close", "ref",
+                  "prev_shares", "shares"
+              ])
+
+              def emit(event):
+                  counts[event] += 1
+                  w.writerow([day,k,event,old,c,ref,old_s,s])
+
+              for p, day in zip(paths, days):
+                  cur = {}
+
+                  with gzip.open(p, "rt", encoding="utf-8-sig", newline="") as src:
+                      for r in csv.DictReader(src):
+                          k = r["key"]
+                          c,s,ch = map(number, (r["close"],r["shares"],r["change"]))
+                          cur[k] = c,s
+                          old,old_s = prev.get(k, (None,None))
+                          ref = c-ch if c is not None and ch is not None else None
+
+                          if k not in prev:
+                              if prev:
+                                  emit("reappearances" if k in seen else "new_keys")
+                              continue
+
+                          changed = (
+                              positive(s)
+                              and positive(old_s)
+                              and abs(s/old_s-1) > .005
+                          )
+
+                          if changed:
+                              emit("share_change")
+
+                          if positive(old) and positive(c):
+                              if positive(ref):
+                                  if abs(ref/old-1) > .005:
+                                      emit(
+                                          "reference_gap_share_change"
+                                          if changed
+                                          else "reference_gap_unexplained"
+                                      )
+                              elif abs(c/old-1) > .35:
+                                  emit("large_gap_no_reference")
+
+                  for k in sorted(prev.keys() - cur.keys()):
+                      old,old_s = prev[k]
+                      c = s = ref = None
+                      emit("disappearances")
+
+                  seen.update(cur)
+                  prev = cur
+
+          print(days[0], days[-1], len(days), dict(counts))
+
+          for event in (
+              "new_keys",
+              "reappearances",
+              "disappearances",
+              "reference_gap_share_change",
+              "reference_gap_unexplained",
+              "large_gap_no_reference"
+          ):
+              if counts[event] != raw["totals"].get(event, 0):
+                  raise ValueError("10-A mismatch: " + event)
+
+          print("STEP 10-B1 PASS")
+          PY
+
+      - name: Upload PIT audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: pit-universe-audit-report
+          path: ${{ runner.temp }}/events.csv
+          retention-days: 30
+          if-no-files-found: error
