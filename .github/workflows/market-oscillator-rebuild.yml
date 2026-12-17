@@ -1,0 +1,561 @@
+name: Market Oscillator Rebuild
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: market-oscillator-rebuild
+  cancel-in-progress: false
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout verified market baseline
+        uses: actions/checkout@v4
+        with:
+          ref: 464ad8b4b4d4853b94fd320900bd935413217da0
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install 'numpy>=1.26,<3' 'pandas>=2.1,<3'
+
+      - name: Download STEP 10-D5 signals
+        uses: actions/download-artifact@v4
+        with:
+          name: vcp-sector-theme-combined-results
+          github-token: ${{ github.token }}
+          run-id: 50079154648
+          path: signals
+
+      - name: Download STEP 10-E1 audit
+        uses: actions/download-artifact@v4
+        with:
+          name: market-oscillator-history-audit
+          github-token: ${{ github.token }}
+          run-id: 50079952337
+          path: audit
+
+      - name: Rebuild original oscillator
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python scripts/dashboard_v2.py build
+
+          test -f web/data/dashboard.json
+
+      - name: Extract and verify oscillator history
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p out
+
+          python - <<'PY'
+          import json
+          import pandas as pd
+          import numpy as np
+          import os
+
+          from pathlib import Path
+
+          output = Path("out")
+
+          d = json.loads(
+              Path(
+                  "web/data/dashboard.json"
+              ).read_text(
+                  encoding="utf-8"
+              )
+          )
+
+          h = pd.DataFrame(
+              d["history"]
+          )
+
+          v = pd.read_csv(
+              "signals/combined_signals.csv",
+              dtype={"date":str}
+          )
+
+          a = pd.read_csv(
+              "audit/oscillator_availability.csv",
+              dtype={"day":str}
+          )
+
+          if (
+              len(h)!=807
+              or len(v)!=453
+              or len(a)!=229
+          ):
+
+              raise ValueError(
+                  "Unexpected source size"
+              )
+
+          if (
+              not h.date.is_monotonic_increasing
+              or not h.date.is_unique
+          ):
+
+              raise ValueError(
+                  "Invalid market calendar"
+              )
+
+          if (
+              set(v.date)!=set(a.day)
+              or not a.day.is_unique
+              or a.all_match.any()
+          ):
+
+              raise ValueError(
+                  "STEP 10-E1 mismatch"
+              )
+
+          if v.duplicated(
+              ["date","key"]
+          ).any():
+
+              raise ValueError(
+                  "Duplicate signal"
+              )
+
+          print("STEP 10-E1 BASELINE PASS")
+
+          h["sessions"] = range(
+              1,len(h)+1
+          )
+
+          h["fear"] = pd.to_numeric(
+              h["fear"],
+              errors="coerce"
+          )
+
+          h["osc_score"] = h.fear.where(
+              h.sessions>=504
+          )
+
+          for n in (1,5,21):
+
+              h[f"delta_{n}"] = (
+                  h.osc_score.diff(n)
+              )
+
+          h["osc_ma5"] = (
+              h.osc_score
+              .rolling(5,min_periods=5)
+              .mean()
+          )
+
+          h["osc_ma20"] = (
+              h.osc_score
+              .rolling(20,min_periods=20)
+              .mean()
+          )
+
+          h["osc_high20"] = (
+              h.osc_score
+              .rolling(20,min_periods=20)
+              .max()
+          )
+
+          h["osc_low20"] = (
+              h.osc_score
+              .rolling(20,min_periods=20)
+              .min()
+          )
+
+          h["research_only"] = True
+
+          h["pit_verified"] = False
+
+          q = v.merge(
+              h,
+              on="date",
+              how="left",
+              validate="m:1"
+          )
+
+          q = q.merge(
+              a[
+                  [
+                      "day",
+                      "sessions_available",
+                      "warmup_504",
+                      "all_match"
+                  ]
+              ],
+              left_on="date",
+              right_on="day",
+              validate="m:1"
+          )
+
+          if (
+              not q.sessions.eq(
+                  q.sessions_available
+              ).all()
+              or q.warmup_504.sum()!=238
+          ):
+
+              raise ValueError(
+                  "Trading calendar mismatch"
+              )
+
+          ok = q.dropna(
+              subset=["osc_score"]
+          ).copy()
+
+          valid_history = h.dropna(
+              subset=["osc_score"]
+          ).copy()
+
+          if ok.empty:
+
+              raise ValueError(
+                  "No valid oscillator signals"
+              )
+
+          if not valid_history.osc_score.between(
+              0,100
+          ).all():
+
+              raise ValueError(
+                  "Oscillator range mismatch"
+              )
+
+          if len(valid_history)>304:
+
+              raise ValueError(
+                  "Unexpected oscillator warmup"
+              )
+
+          if valid_history.sessions.min()<504:
+
+              raise ValueError(
+                  "Insufficient history"
+              )
+
+          if (
+              d.get("fear") is not None
+              and pd.notna(
+                  h.osc_score.iloc[-1]
+              )
+          ):
+
+              np.testing.assert_allclose(
+                  h.osc_score.iloc[-1],
+                  float(d["fear"]),
+                  atol=1e-8
+              )
+
+          print("OSCILLATOR RANGE PASS")
+
+          print(
+              "FIRST VALID DATE:",
+              valid_history.date.iloc[0]
+          )
+
+          print(
+              "LAST VALID DATE:",
+              valid_history.date.iloc[-1]
+          )
+
+          print(
+              "VALID SCORE DAYS:",
+              len(valid_history)
+          )
+
+          print(
+              "VALID SIGNALS:",
+              len(ok)
+          )
+
+          print(
+              "VALID SIGNAL DAYS:",
+              ok.date.nunique()
+          )
+
+          print(
+              "LATEST SCORE:",
+              h.osc_score.iloc[-1]
+          )
+
+          h.to_csv(
+              output/"oscillator_history.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          q.to_csv(
+              output/"oscillator_all_signals.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          ok.to_csv(
+              output/"oscillator_signals.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          missing = h[
+              (h.sessions>=504)
+              & h.osc_score.isna()
+          ]
+
+          missing.to_csv(
+              output/"oscillator_missing.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          bins = [
+              0,10,20,30,40,50,
+              60,70,80,90,101
+          ]
+
+          labels = [
+              "00-09",
+              "10-19",
+              "20-29",
+              "30-39",
+              "40-49",
+              "50-59",
+              "60-69",
+              "70-79",
+              "80-89",
+              "90-100"
+          ]
+
+          valid_history["zone"] = pd.cut(
+              valid_history.osc_score,
+              bins=bins,
+              labels=labels,
+              right=False
+          )
+
+          ok["zone"] = pd.cut(
+              ok.osc_score,
+              bins=bins,
+              labels=labels,
+              right=False
+          )
+
+          distribution = (
+              valid_history.groupby(
+                  "zone",
+                  observed=False
+              )
+              .agg(
+                  market_days=("date","size"),
+                  mean_score=("osc_score","mean")
+              )
+          )
+
+          signal_counts = (
+              ok.groupby(
+                  "zone",
+                  observed=False
+              )
+              .agg(
+                  signals=("key","size"),
+                  signal_days=("date","nunique")
+              )
+          )
+
+          distribution = (
+              distribution.join(
+                  signal_counts
+              ).reset_index()
+          )
+
+          distribution.to_csv(
+              output/"oscillator_distribution.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          groups = (
+              ok.groupby("exclusive_group")
+              .agg(
+                  signals=("key","size"),
+                  dates=("date","nunique"),
+                  stocks=("key","nunique"),
+                  mean_score=("osc_score","mean")
+              )
+              .reset_index()
+          )
+
+          groups.to_csv(
+              output/"oscillator_group_coverage.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          report = {
+              "step":"10-E2",
+              "signal_source_run":50079154648,
+              "audit_source_run":50079952337,
+              "market_sessions":len(h),
+              "warmup_sessions":503,
+              "valid_score_days":len(valid_history),
+              "missing_score_days":len(missing),
+              "first_score_date":str(
+                  valid_history.date.iloc[0]
+              ),
+              "last_score_date":str(
+                  valid_history.date.iloc[-1]
+              ),
+              "all_signals":len(v),
+              "valid_signals":len(ok),
+              "valid_signal_dates":int(
+                  ok.date.nunique()
+              ),
+              "latest_score":d.get("fear"),
+              "minimum_score":float(
+                  valid_history.osc_score.min()
+              ),
+              "maximum_score":float(
+                  valid_history.osc_score.max()
+              ),
+              "mean_score":float(
+                  valid_history.osc_score.mean()
+              ),
+              "median_score":float(
+                  valid_history.osc_score.median()
+              ),
+              "strict_pit_certified":False,
+              "research_only":True,
+              "formula_source":"dashboard_v2.py",
+              "limitations":[
+                  "Reconstructed market history",
+                  "Original dashboard classification",
+                  "Historical release time unverified",
+                  "Original dashboard rounded scores",
+                  "No independent holdout"
+              ]
+          }
+
+          (
+              output/"oscillator_report.json"
+          ).write_text(
+              json.dumps(
+                  report,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          print("="*70)
+          print("STEP 10-E2 OSCILLATOR RESULTS")
+          print("="*70)
+
+          print(
+              json.dumps(
+                  report,
+                  ensure_ascii=False,
+                  indent=2
+              )
+          )
+
+          print(
+              distribution.round(2).to_string(
+                  index=False
+              )
+          )
+
+          print(
+              groups.round(2).to_string(
+                  index=False
+              )
+          )
+
+          with open(
+              os.environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8"
+          ) as f:
+
+              print(
+                  "## STEP 10-E2 Oscillator Rebuild",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  "Research only - historical availability unverified",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  f"Valid score days: {len(valid_history)}",
+                  file=f
+              )
+
+              print(
+                  f"Valid signals: {len(ok)}",
+                  file=f
+              )
+
+              print(
+                  f"Missing score days: {len(missing)}",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  "| Zone | Market Days | Signals | Signal Days |",
+                  file=f
+              )
+
+              print(
+                  "|---|---:|---:|---:|",
+                  file=f
+              )
+
+              for r in distribution.itertuples():
+
+                  print(
+                      f"| {r.zone} "
+                      f"| {r.market_days} "
+                      f"| {r.signals} "
+                      f"| {r.signal_days} |",
+                      file=f
+                  )
+
+          if len(missing)>0:
+
+              print(
+                  "::warning::Missing oscillator scores detected"
+              )
+
+          print("STEP 10-E2 PASS")
+
+          PY
+
+      - name: Upload oscillator rebuild
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: market-oscillator-rebuild-results
+          path: out/
+          retention-days: 30
+          if-no-files-found: warn
