@@ -1,0 +1,322 @@
+name: VCP Sector Threshold Backtest
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: vcp-sector-threshold
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install 'numpy>=1.26,<3' 'pandas>=2.1,<3'
+
+      - name: Download STEP 10-C2 results
+        uses: actions/download-artifact@v4
+        with:
+          name: vcp-sector-period-results
+          github-token: ${{ github.token }}
+          run-id: 50045113049
+          path: input
+
+      - name: Compare sector RS thresholds
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p output
+
+          python - <<'PY'
+          import pandas as pd
+          import numpy as np
+          import json
+          import os
+
+          from itertools import product
+          from pathlib import Path
+
+          periods = ["1m", "3m", "6m", "12m"]
+
+          horizons = [5, 10, 21, 63]
+
+          thresholds = [60, 70, 80, 90]
+
+          output = Path("output")
+
+          src = pd.read_csv(
+              "input/sector_scores.csv"
+          )
+
+          df = src.dropna(
+              subset=periods
+          ).copy()
+
+          if (len(src), len(df)) != (796, 723):
+
+              raise ValueError(
+                  "Source count mismatch"
+              )
+
+          rows = []
+
+          for p, h, cut in product(
+              periods,
+              horizons,
+              thresholds
+          ):
+
+              v = df[
+                  df[f"status_{h}"] == "ok"
+              ]
+
+              g = v[p] >= cut
+
+              r = v[f"return_pct_{h}"]
+
+              m = v[f"mae_pct_{h}"]
+
+              a = r[g]
+              b = r[~g]
+
+              z = (
+                  r.groupby([v.date, g])
+                  .mean()
+                  .unstack()
+                  .dropna()
+              )
+
+              d = z[True] - z[False]
+
+              if (
+                  d.empty
+                  or r.isna().any()
+                  or m.isna().any()
+              ):
+
+                  raise ValueError(
+                      (p, h, cut)
+                  )
+
+              rows.append(dict(
+
+                  period=p,
+                  horizon=h,
+                  threshold=cut,
+
+                  leader_n=len(a),
+                  other_n=len(b),
+
+                  leader_mean_pct=a.mean(),
+                  other_mean_pct=b.mean(),
+
+                  gap_pp=a.mean()-b.mean(),
+
+                  leader_median_pct=a.median(),
+                  other_median_pct=b.median(),
+
+                  leader_win_pct=100*(a>0).mean(),
+                  other_win_pct=100*(b>0).mean(),
+
+                  leader_mae_pct=m[g].mean(),
+                  other_mae_pct=m[~g].mean(),
+
+                  matched_dates=len(d),
+
+                  matched_leader_pct=z[True].mean(),
+                  matched_other_pct=z[False].mean(),
+
+                  matched_gap_pp=d.mean(),
+
+                  matched_median_gap_pp=d.median(),
+
+                  matched_outperform_pct=100*(d>0).mean()
+
+              ))
+
+          out = pd.DataFrame(rows)
+
+          if len(out) != 64:
+
+              raise ValueError(
+                  "Expected 64 comparisons"
+              )
+
+          base = pd.read_csv(
+              "input/period_comparison.csv"
+          )
+
+          keys = ["period", "horizon"]
+
+          old = (
+              base.set_index(keys)
+              .sort_index()
+          )
+
+          new = (
+              out[out.threshold == 80]
+              .set_index(keys)
+              .sort_index()
+          )
+
+          pd.testing.assert_index_equal(
+              old.index,
+              new.index
+          )
+
+          np.testing.assert_allclose(
+              new[old.columns],
+              old,
+              atol=1e-8,
+              rtol=0
+          )
+
+          print("STEP 10-C2 BASELINE PASS")
+
+          out.to_csv(
+              output / "thresholds.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          review = out[
+              out.horizon == 21
+          ].sort_values(
+              "matched_gap_pp",
+              ascending=False
+          )
+
+          review.to_csv(
+              output / "thresholds_21d.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          report = {
+              "step": "10-C3",
+              "source_run": 50045113049,
+              "source_signals": len(src),
+              "common_signals": len(df),
+              "combinations": len(out),
+              "baseline_verified": True,
+              "strict_pit_certified": False,
+              "research_only": True,
+              "results": json.loads(
+                  out.to_json(
+                      orient="records"
+                  )
+              )
+          }
+
+          (
+              output / "threshold_report.json"
+          ).write_text(
+              json.dumps(
+                  report,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          print("=" * 70)
+          print("21 DAY SECTOR THRESHOLD RESULTS")
+          print("=" * 70)
+
+          print(
+              review.round(3).to_string(
+                  index=False
+              )
+          )
+
+          with open(
+              os.environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8"
+          ) as f:
+
+              print(
+                  "## STEP 10-C3 Sector Threshold",
+                  file=f
+              )
+
+              print("", file=f)
+
+              print(
+                  "64 comparisons / baseline verified",
+                  file=f
+              )
+
+              print("", file=f)
+
+              print(
+                  "Research only - reconstructed sector mapping",
+                  file=f
+              )
+
+              for h in horizons:
+
+                  print("", file=f)
+
+                  print(
+                      f"### {h} Trading Days",
+                      file=f
+                  )
+
+                  print("", file=f)
+
+                  print(
+                      "| RS | Cut | N | Win % | Mean % | MAE % | Gap pp | Matched pp |",
+                      file=f
+                  )
+
+                  print(
+                      "|---|---:|---:|---:|---:|---:|---:|---:|",
+                      file=f
+                  )
+
+                  view = out[
+                      out.horizon == h
+                  ].sort_values(
+                      ["period", "threshold"]
+                  )
+
+                  for r in view.itertuples():
+
+                      print(
+                          f"| {r.period} "
+                          f"| {r.threshold} "
+                          f"| {r.leader_n} "
+                          f"| {r.leader_win_pct:.2f} "
+                          f"| {r.leader_mean_pct:.2f} "
+                          f"| {r.leader_mae_pct:.2f} "
+                          f"| {r.gap_pp:.2f} "
+                          f"| {r.matched_gap_pp:.2f} |",
+                          file=f
+                      )
+
+          print("STEP 10-C3 PASS")
+
+          PY
+
+      - name: Upload threshold comparison
+        uses: actions/upload-artifact@v4
+        with:
+          name: vcp-sector-threshold-results
+          path: output/
+          retention-days: 30
+          if-no-files-found: error
