@@ -1,0 +1,395 @@
+name: VCP Sector Period Backtest
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: vcp-sector-period
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout verified source
+        uses: actions/checkout@v4
+        with:
+          ref: 4cc1cb03f7b69beed19a5bf723b8e050fa8d1c71
+          persist-credentials: false
+
+      - name: Checkout historical sector archive
+        uses: actions/checkout@v4
+        with:
+          ref: group-history-rebuilt
+          path: history
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download STEP 10-C1 results
+        uses: actions/download-artifact@v4
+        with:
+          name: vcp-sector-backtest-results
+          github-token: ${{ github.token }}
+          run-id: 50044573081
+          path: input
+
+      - name: Compare sector RS periods
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export PYTHONPATH="$GITHUB_WORKSPACE/scripts"
+
+          mkdir -p output
+
+          python - <<'PY'
+          import csv
+          import json
+          import os
+
+          from pathlib import Path
+          from collections import defaultdict
+          from statistics import mean, median
+
+          from backtest_data_audit import (
+              DATASET,
+              REBUILT,
+              read_record
+          )
+
+          periods = [
+              "1m",
+              "3m",
+              "6m",
+              "12m"
+          ]
+
+          base = (
+              Path("history/datasets")
+              / DATASET
+              / "days"
+          )
+
+          out = Path("output")
+
+          with open(
+              "input/sector_events.csv",
+              encoding="utf-8-sig"
+          ) as f:
+
+              rows = list(csv.DictReader(f))
+
+          if len(rows) != 796:
+              raise ValueError(
+                  "Source count mismatch"
+              )
+
+          cache = {}
+
+          common = []
+
+          for r in rows:
+
+              d = r["date"]
+
+              if d not in cache:
+
+                  p = base / (d + ".json.gz")
+
+                  cache[d] = {}
+
+                  if p.exists():
+
+                      x = read_record(
+                          p,
+                          d,
+                          REBUILT
+                      )["data"]
+
+                      if x["dataset"] != DATASET:
+                          raise ValueError(d)
+
+                      cache[d] = {
+                          s["sector"]: s["periods"]
+                          for s in x["sectors"]
+                      }
+
+              data = cache[d].get(
+                  r["sector"],
+                  {}
+              )
+
+              for k in periods:
+
+                  m = data.get(k) or {}
+
+                  r[k] = (
+                      m.get("rs")
+                      if m.get("eligible")
+                      else None
+                  )
+
+              old = r["sector_rs_3m"]
+
+              if r["3m"] != (
+                  float(old) if old else None
+              ):
+
+                  raise ValueError(
+                      f"3M mismatch: {d} {r['key']}"
+                  )
+
+              if all(
+                  r[k] is not None
+                  for k in periods
+              ):
+
+                  common.append(r)
+
+          print("TOTAL SIGNALS:", len(rows))
+          print("COMMON SIGNALS:", len(common))
+          print("EXCLUDED:", len(rows)-len(common))
+
+          if not common:
+              raise ValueError(
+                  "No common RS universe"
+              )
+
+          with open(
+              out / "sector_scores.csv",
+              "w",
+              encoding="utf-8-sig",
+              newline=""
+          ) as f:
+
+              w = csv.DictWriter(
+                  f,
+                  fieldnames=list(rows[0])
+              )
+
+              w.writeheader()
+              w.writerows(rows)
+
+          results = []
+
+          for h in ("5", "10", "21", "63"):
+
+              for k in periods:
+
+                  a, b = [], []
+
+                  ma, mb = [], []
+
+                  daily = defaultdict(
+                      lambda: [[], []]
+                  )
+
+                  for r in common:
+
+                      if r["status_" + h] != "ok":
+                          continue
+
+                      i = 0 if r[k] >= 80 else 1
+
+                      v = float(
+                          r["return_pct_" + h]
+                      )
+
+                      m = float(
+                          r["mae_pct_" + h]
+                      )
+
+                      (a,b)[i].append(v)
+                      (ma,mb)[i].append(m)
+
+                      daily[r["date"]][i].append(v)
+
+                  matched = [
+                      (mean(x), mean(y))
+                      for x,y in daily.values()
+                      if x and y
+                  ]
+
+                  gaps = [
+                      x-y
+                      for x,y in matched
+                  ]
+
+                  if not a or not b or not gaps:
+
+                      raise ValueError(
+                          f"Insufficient sample: {k} {h}"
+                      )
+
+                  row = {
+                      "period": k,
+                      "horizon": int(h),
+
+                      "leader_n": len(a),
+                      "other_n": len(b),
+
+                      "leader_mean_pct": mean(a),
+                      "other_mean_pct": mean(b),
+
+                      "gap_pp": mean(a)-mean(b),
+
+                      "leader_median_pct": median(a),
+                      "other_median_pct": median(b),
+
+                      "leader_win_pct": (
+                          100*mean(x>0 for x in a)
+                      ),
+
+                      "other_win_pct": (
+                          100*mean(x>0 for x in b)
+                      ),
+
+                      "leader_mae_pct": mean(ma),
+                      "other_mae_pct": mean(mb),
+
+                      "matched_dates": len(gaps),
+
+                      "matched_leader_pct": mean(
+                          x for x,y in matched
+                      ),
+
+                      "matched_other_pct": mean(
+                          y for x,y in matched
+                      ),
+
+                      "matched_gap_pp": mean(gaps),
+
+                      "matched_median_gap_pp": median(
+                          gaps
+                      ),
+
+                      "matched_outperform_pct": (
+                          100*mean(x>0 for x in gaps)
+                      )
+                  }
+
+                  results.append(row)
+
+                  print(
+                      f"RS={k} "
+                      f"H={h} "
+                      f"Leader={mean(a):.3f}% "
+                      f"Other={mean(b):.3f}% "
+                      f"Gap={mean(a)-mean(b):.3f}pp "
+                      f"Matched={mean(gaps):.3f}pp",
+                      flush=True
+                  )
+
+          if len(results) != 16:
+              raise ValueError(
+                  "Expected 16 comparisons"
+              )
+
+          with open(
+              out / "period_comparison.csv",
+              "w",
+              encoding="utf-8-sig",
+              newline=""
+          ) as f:
+
+              w = csv.DictWriter(
+                  f,
+                  fieldnames=list(results[0])
+              )
+
+              w.writeheader()
+              w.writerows(results)
+
+          report = {
+              "step": "10-C2",
+              "source_run": 50044573081,
+              "dataset": DATASET,
+              "signals": len(rows),
+              "common_signals": len(common),
+              "excluded": len(rows)-len(common),
+              "threshold": 80,
+              "mapping_basis": REBUILT,
+              "strict_pit_certified": False,
+              "research_only": True,
+              "results": results
+          }
+
+          (out / "period_report.json").write_text(
+              json.dumps(
+                  report,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          with open(
+              os.environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8"
+          ) as f:
+
+              print(
+                  "## STEP 10-C2 Sector RS Period",
+                  file=f
+              )
+
+              print("", file=f)
+
+              print(
+                  f"Common signals: {len(common)} / {len(rows)}",
+                  file=f
+              )
+
+              print("", file=f)
+
+              print(
+                  "Research only - reconstructed sector mapping",
+                  file=f
+              )
+
+              print("", file=f)
+
+              print(
+                  "| RS | Days | Leader % | Other % | Gap pp | Matched pp |",
+                  file=f
+              )
+
+              print(
+                  "|---|---:|---:|---:|---:|---:|",
+                  file=f
+              )
+
+              for r in results:
+
+                  print(
+                      f"| {r['period']} "
+                      f"| {r['horizon']} "
+                      f"| {r['leader_mean_pct']:.2f} "
+                      f"| {r['other_mean_pct']:.2f} "
+                      f"| {r['gap_pp']:.2f} "
+                      f"| {r['matched_gap_pp']:.2f} |",
+                      file=f
+                  )
+
+          print("STEP 10-C2 PASS")
+
+          PY
+
+      - name: Upload period comparison
+        uses: actions/upload-artifact@v4
+        with:
+          name: vcp-sector-period-results
+          path: output/
+          retention-days: 30
+          if-no-files-found: error
