@@ -1,0 +1,448 @@
+name: VCP Theme Role Backtest
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: vcp-theme-role
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout verified source
+        uses: actions/checkout@v4
+        with:
+          ref: 369cf0c6ce713ea99018c9653226dd5c4f2e84b8
+          persist-credentials: false
+
+      - name: Checkout reconstructed history
+        uses: actions/checkout@v4
+        with:
+          ref: group-history-rebuilt
+          path: history
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install 'numpy>=1.26,<3' 'pandas>=2.1,<3'
+
+      - name: Download STEP 10-D2 results
+        uses: actions/download-artifact@v4
+        with:
+          name: vcp-theme-period-results
+          github-token: ${{ github.token }}
+          run-id: 50054118072
+          path: input
+
+      - name: Compare theme roles
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export PYTHONPATH="$GITHUB_WORKSPACE/scripts"
+
+          mkdir -p output
+
+          python - <<'PY'
+          import pandas as pd
+          import numpy as np
+          import json
+          import os
+
+          from pathlib import Path
+
+          from backtest_data_audit import (
+              DATASET,
+              REBUILT,
+              read_record
+          )
+
+          output = Path("output")
+
+          v = pd.read_csv(
+              "input/theme_period_detail.csv",
+              dtype={"date":str}
+          )
+
+          m = pd.read_csv(
+              "input/common_membership.csv",
+              dtype={
+                  "date":str,
+                  "theme_id":str
+              }
+          )
+
+          keys = ["date","key"]
+
+          if (
+              len(m) != 1291
+              or m.duplicated(
+                  keys+["theme_id"]
+              ).any()
+          ):
+
+              raise ValueError(
+                  "Membership mismatch"
+              )
+
+          t = v[
+              (v.status_21=="ok")
+              & v.n_themes.notna()
+          ].copy()
+
+          if (
+              len(t) != 465
+              or t.duplicated(keys).any()
+          ):
+
+              raise ValueError(
+                  "Signal mismatch"
+              )
+
+          roles = [
+              "core",
+              "supply",
+              "rd"
+          ]
+
+          root = (
+              Path("history/datasets")
+              / DATASET
+              / "days"
+          )
+
+          for day, block in m.groupby("date"):
+
+              x = read_record(
+                  root / (day+".json.gz"),
+                  day,
+                  REBUILT
+              )["data"]
+
+              if (
+                  x["dataset"] != DATASET
+                  or str(x["theme_snapshot_date"])
+                  != "20261208"
+              ):
+
+                  raise ValueError(day)
+
+              groups = x["themes"]
+
+              for role in roles:
+
+                  pairs = {
+                      (str(s["theme_id"]),k)
+                      for s in groups[role]
+                      for k in s["member_keys"]
+                  }
+
+                  m.loc[block.index,role] = [
+                      int(p in pairs)
+                      for p in zip(
+                          block.theme_id,
+                          block.key
+                      )
+                  ]
+
+          peak = m.groupby(keys)["6m"].max()
+
+          t = t.join(
+              peak.rename("check"),
+              on=keys
+          )
+
+          if (
+              not t.check.eq(t["6m_max"]).all()
+              or (t.check>=80).sum()!=180
+          ):
+
+              raise ValueError(
+                  "STEP 10-D2 baseline mismatch"
+              )
+
+          print("STEP 10-D2 BASELINE PASS")
+
+          for role in roles:
+
+              score = (
+                  m[m[role]==1]
+                  .groupby(keys)["6m"]
+                  .max()
+              )
+
+              t = t.join(
+                  score.rename(role),
+                  on=keys
+              )
+
+          t["overlap"] = (
+              t[roles].ge(80).sum(axis=1)
+          )
+
+          t.to_csv(
+              output / "theme_role_detail.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          m.to_csv(
+              output / "theme_role_membership.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          rows = []
+          annual = []
+
+          for role in ["check"]+roles:
+
+              for strong in [True,False]:
+
+                  b = t[
+                      t[role].notna()
+                      & ((t[role]>=80)==strong)
+                  ]
+
+                  a = b.return_pct_21
+
+                  rows.append(dict(
+
+                      role=role,
+
+                      strong=strong,
+
+                      n=len(b),
+
+                      dates=b.date.nunique(),
+
+                      stocks=b.key.nunique(),
+
+                      avg_pct=a.mean(),
+
+                      median_pct=a.median(),
+
+                      win_pct=100*(a>0).mean(),
+
+                      mae_pct=b.mae_pct_21.mean(),
+
+                      ex_top3_pct=(
+                          a.sort_values()
+                          .iloc[:-3]
+                          .mean()
+                      ),
+
+                      dd5_pct=(
+                          100*(
+                              b.mae_pct_21<=-5
+                          ).mean()
+                      ),
+
+                      multiple_roles=(
+                          int((b.overlap>1).sum())
+                      )
+
+                  ))
+
+                  for year in (
+                      "2024",
+                      "2025",
+                      "2026"
+                  ):
+
+                      y = b[
+                          b.date.str.startswith(year)
+                      ]
+
+                      annual.append(dict(
+
+                          role=role,
+
+                          strong=strong,
+
+                          year=year,
+
+                          n=len(y),
+
+                          avg_pct=(
+                              y.return_pct_21.mean()
+                          ),
+
+                          median_pct=(
+                              y.return_pct_21.median()
+                          ),
+
+                          win_pct=(
+                              100*(
+                                  y.return_pct_21>0
+                              ).mean()
+                          ),
+
+                          mae_pct=(
+                              y.mae_pct_21.mean()
+                          )
+
+                      ))
+
+          out = pd.DataFrame(rows)
+
+          years = pd.DataFrame(annual)
+
+          if len(out)!=8 or len(years)!=24:
+
+              raise ValueError(
+                  "Unexpected comparison count"
+              )
+
+          out.to_csv(
+              output / "theme_role_summary.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          years.to_csv(
+              output / "theme_role_annual.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          report = {
+              "step":"10-D3",
+              "source_run":50054118072,
+              "dataset":DATASET,
+              "valid_signals":len(t),
+              "memberships":len(m),
+              "period":"6m",
+              "threshold":80,
+              "holding_sessions":21,
+              "multiple_strong_roles":int(
+                  (t.overlap>1).sum()
+              ),
+              "strong_role_coverage":int(
+                  (t.overlap>0).sum()
+              ),
+              "mapping_basis":REBUILT,
+              "theme_snapshot":"20261208",
+              "strict_pit_certified":False,
+              "research_only":True,
+              "results":json.loads(
+                  out.to_json(
+                      orient="records"
+                  )
+              )
+          }
+
+          (
+              output / "theme_role_report.json"
+          ).write_text(
+              json.dumps(
+                  report,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          print("="*70)
+          print("STEP 10-D3 THEME ROLE")
+          print("="*70)
+
+          print(
+              out.round(3).to_string(
+                  index=False
+              )
+          )
+
+          print(
+              years.round(3).to_string(
+                  index=False
+              )
+          )
+
+          print(
+              "Multiple strong roles:",
+              int((t.overlap>1).sum())
+          )
+
+          if (t.overlap>0).sum()==0:
+
+              raise ValueError(
+                  "No strong role memberships"
+              )
+
+          with open(
+              os.environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8"
+          ) as f:
+
+              print(
+                  "## STEP 10-D3 Theme Role",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  "6M theme RS 80 / 21 trading days",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  "Research only - overlapping theme roles",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  "| Role | Strong | N | Win % | Mean % | Median % | MAE % | Ex Top3 % |",
+                  file=f
+              )
+
+              print(
+                  "|---|---|---:|---:|---:|---:|---:|---:|",
+                  file=f
+              )
+
+              for r in out.itertuples():
+
+                  print(
+                      f"| {r.role} "
+                      f"| {r.strong} "
+                      f"| {r.n} "
+                      f"| {r.win_pct:.2f} "
+                      f"| {r.avg_pct:.2f} "
+                      f"| {r.median_pct:.2f} "
+                      f"| {r.mae_pct:.2f} "
+                      f"| {r.ex_top3_pct:.2f} |",
+                      file=f
+                  )
+
+          print("STEP 10-D3 PASS")
+
+          PY
+
+      - name: Upload theme role results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vcp-theme-role-results
+          path: output/
+          retention-days: 30
+          if-no-files-found: warn
