@@ -1,0 +1,477 @@
+name: VCP Theme Backtest
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: vcp-theme-backtest
+  cancel-in-progress: false
+
+jobs:
+  theme:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout verified source
+        uses: actions/checkout@v4
+        with:
+          ref: 141caa6776d77773bfbe60b8bee7acc9bc529abf
+          persist-credentials: false
+
+      - name: Checkout reconstructed history
+        uses: actions/checkout@v4
+        with:
+          ref: group-history-rebuilt
+          path: history
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install 'numpy>=1.26,<3' 'pandas>=2.1,<3'
+
+      - name: Download verified VCP signals
+        uses: actions/download-artifact@v4
+        with:
+          name: vcp-sector-period-results
+          github-token: ${{ github.token }}
+          run-id: 50045113049
+          path: input
+
+      - name: Run theme backtest
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export PYTHONPATH="$GITHUB_WORKSPACE/scripts"
+
+          mkdir -p output
+
+          python - <<'PY'
+          import pandas as pd
+          import numpy as np
+          import json
+          import os
+
+          from pathlib import Path
+
+          from backtest_data_audit import (
+              DATASET,
+              REBUILT,
+              read_record
+          )
+
+          output = Path("output")
+
+          v = pd.read_csv(
+              "input/sector_scores.csv",
+              dtype={"date":str}
+          )
+
+          if (
+              len(v) != 796
+              or v.duplicated(["date","key"]).any()
+          ):
+
+              raise ValueError(
+                  "Source signal mismatch"
+              )
+
+          root = (
+              Path("history/datasets")
+              / DATASET
+              / "days"
+          )
+
+          v["theme_count"] = 0
+
+          v["theme_peak"] = np.nan
+
+          v["theme_median"] = np.nan
+
+          v["theme_mean"] = np.nan
+
+          v["top_theme"] = ""
+
+          v["theme_names"] = ""
+
+          v["archive_found"] = False
+
+          mapping_rows = []
+
+          for d, block in v.groupby("date"):
+
+              p = root / (d+".json.gz")
+
+              if not p.exists():
+
+                  if block.history_available.any():
+
+                      raise ValueError(
+                          f"Missing expected archive: {d}"
+                      )
+
+                  continue
+
+              x = read_record(
+                  p,
+                  d,
+                  REBUILT
+              )["data"]
+
+              if x["dataset"] != DATASET:
+
+                  raise ValueError(
+                      f"Dataset mismatch: {d}"
+                  )
+
+              if str(
+                  x["theme_snapshot_date"]
+              ) != "20261208":
+
+                  raise ValueError(
+                      f"Theme snapshot mismatch: {d}"
+                  )
+
+              scores = {
+                  k:{} for k in block.key
+              }
+
+              names = {}
+
+              for s in x["themes"]["all"]:
+
+                  m = (
+                      s["periods"].get("1m")
+                      or {}
+                  )
+
+                  if not m.get("eligible"):
+                      continue
+
+                  if m.get("rs") is None:
+                      continue
+
+                  tid = str(s["theme_id"])
+
+                  names[tid] = s["theme_name"]
+
+                  for k in s["member_keys"]:
+
+                      if k in scores:
+
+                          scores[k][tid] = float(
+                              m["rs"]
+                          )
+
+              for i,k in block.key.items():
+
+                  v.at[i,"archive_found"] = True
+
+                  a = scores[k]
+
+                  v.at[i,"theme_count"] = len(a)
+
+                  if not a:
+                      continue
+
+                  vals = list(a.values())
+
+                  top = max(
+                      a,
+                      key=a.get
+                  )
+
+                  v.at[i,"theme_peak"] = max(vals)
+
+                  v.at[i,"theme_median"] = (
+                      pd.Series(vals).median()
+                  )
+
+                  v.at[i,"theme_mean"] = (
+                      pd.Series(vals).mean()
+                  )
+
+                  v.at[i,"top_theme"] = names[top]
+
+                  v.at[i,"theme_names"] = (
+                      " | ".join(
+                          names[t]
+                          for t in sorted(a)
+                      )
+                  )
+
+                  for tid, score in a.items():
+
+                      mapping_rows.append(dict(
+                          date=d,
+                          key=k,
+                          theme_id=tid,
+                          theme_name=names[tid],
+                          theme_rs_1m=score
+                      ))
+
+          v.to_csv(
+              output / "theme_detail.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          pd.DataFrame(mapping_rows).to_csv(
+              output / "theme_membership.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          valid = v[
+              v.status_21 == "ok"
+          ].copy()
+
+          if len(valid) != 786:
+
+              raise ValueError(
+                  "Baseline valid count mismatch"
+              )
+
+          if abs(
+              valid.return_pct_21.mean()
+              - 2.056488082346164
+          ) > 0.000001:
+
+              raise ValueError(
+                  "Baseline return mismatch"
+              )
+
+          t = valid[
+              valid.theme_count > 0
+          ].copy()
+
+          if t.empty:
+
+              raise ValueError(
+                  "No eligible theme records"
+              )
+
+          rows = []
+
+          for field in (
+              "theme_peak",
+              "theme_median",
+              "theme_mean"
+          ):
+
+              g = t[field] >= 80
+
+              r = t.return_pct_21
+
+              z = (
+                  r.groupby([t.date,g])
+                  .mean()
+                  .unstack()
+                  .reindex(columns=[False,True])
+                  .dropna()
+              )
+
+              delta = z[True]-z[False]
+
+              for flag in (True,False):
+
+                  b = t[g==flag]
+
+                  a = b.return_pct_21
+
+                  rows.append(dict(
+
+                      rule=field,
+
+                      passed=flag,
+
+                      n=len(a),
+
+                      unique_dates=b.date.nunique(),
+
+                      unique_stocks=b.key.nunique(),
+
+                      avg_theme_count=(
+                          b.theme_count.mean()
+                      ),
+
+                      avg_pct=a.mean(),
+
+                      median_pct=a.median(),
+
+                      win_pct=100*(a>0).mean(),
+
+                      mae_pct=b.mae_pct_21.mean(),
+
+                      drawdown5_pct=(
+                          100*(
+                              b.mae_pct_21<=-5
+                          ).mean()
+                      ),
+
+                      ex_top3_pct=(
+                          a.sort_values()
+                          .iloc[:-3]
+                          .mean()
+                      ),
+
+                      matched_dates=len(z),
+
+                      matched_avg_pct=(
+                          z[flag].mean()
+                      ),
+
+                      matched_gap_pp=delta.mean()
+
+                  ))
+
+          out = pd.DataFrame(rows)
+
+          if len(out) != 6:
+
+              raise ValueError(
+                  "Expected six comparison rows"
+              )
+
+          out.to_csv(
+              output / "theme_summary.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          coverage = (
+              valid.groupby("theme_count")
+              .agg(
+                  signals=("key","size"),
+                  mean_pct=("return_pct_21","mean"),
+                  median_pct=("return_pct_21","median"),
+                  mean_mae_pct=("mae_pct_21","mean")
+              )
+              .reset_index()
+          )
+
+          coverage.to_csv(
+              output / "theme_coverage.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          report = {
+              "step":"10-D1",
+              "source_run":50045113049,
+              "dataset":DATASET,
+              "signals":len(v),
+              "valid_signals":len(valid),
+              "mapped_valid_signals":len(t),
+              "unmapped_valid_signals":len(valid)-len(t),
+              "mapping_coverage_pct":100*len(t)/len(valid),
+              "theme_snapshot":"20261208",
+              "period":"1m",
+              "threshold":80,
+              "holding_sessions":21,
+              "mapping_basis":REBUILT,
+              "strict_pit_certified":False,
+              "research_only":True,
+              "results":json.loads(
+                  out.to_json(orient="records")
+              )
+          }
+
+          (
+              output / "theme_report.json"
+          ).write_text(
+              json.dumps(
+                  report,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          print("="*70)
+          print("STEP 10-D1 THEME BACKTEST")
+          print("="*70)
+
+          print("SIGNALS:",len(v))
+          print("VALID:",len(valid))
+          print("MAPPED:",len(t))
+          print("UNMAPPED:",len(valid)-len(t))
+
+          print(
+              out.round(3).to_string(
+                  index=False
+              )
+          )
+
+          with open(
+              os.environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8"
+          ) as f:
+
+              print(
+                  "## STEP 10-D1 Theme Backtest",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  f"Mapped signals: {len(t)} / {len(valid)}",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  "Research only - reconstructed theme mapping",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  "| Rule | Pass | N | Win % | Mean % | Median % | MAE % | Matched N |",
+                  file=f
+              )
+
+              print(
+                  "|---|---|---:|---:|---:|---:|---:|---:|",
+                  file=f
+              )
+
+              for r in out.itertuples():
+
+                  print(
+                      f"| {r.rule} "
+                      f"| {r.passed} "
+                      f"| {r.n} "
+                      f"| {r.win_pct:.2f} "
+                      f"| {r.avg_pct:.2f} "
+                      f"| {r.median_pct:.2f} "
+                      f"| {r.mae_pct:.2f} "
+                      f"| {r.matched_dates} |",
+                      file=f
+                  )
+
+          print("STEP 10-D1 PASS")
+
+          PY
+
+      - name: Upload theme results
+        uses: actions/upload-artifact@v4
+        with:
+          name: vcp-theme-backtest-results
+          path: output/
+          retention-days: 30
+          if-no-files-found: error
