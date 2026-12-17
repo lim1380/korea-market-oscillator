@@ -1,0 +1,525 @@
+name: VCP Theme Breadth and Flow
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: vcp-theme-flow
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout verified source
+        uses: actions/checkout@v4
+        with:
+          ref: 6da75f1f6235aed6b1cab1d5c706ad425b7a379c
+          persist-credentials: false
+
+      - name: Checkout reconstructed history
+        uses: actions/checkout@v4
+        with:
+          ref: group-history-rebuilt
+          path: history
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install 'numpy>=1.26,<3' 'pandas>=2.1,<3'
+
+      - name: Download STEP 10-D3 results
+        uses: actions/download-artifact@v4
+        with:
+          name: vcp-theme-role-results
+          github-token: ${{ github.token }}
+          run-id: 50077434740
+          path: input
+
+      - name: Run theme breadth and flow audit
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export PYTHONPATH="$GITHUB_WORKSPACE/scripts"
+
+          mkdir -p output
+
+          python - <<'PY'
+          import pandas as pd
+          import numpy as np
+          import json
+          import os
+
+          from pathlib import Path
+
+          from backtest_data_audit import (
+              DATASET,
+              REBUILT,
+              read_record
+          )
+
+          output = Path("output")
+
+          def load(name):
+
+              return pd.read_csv(
+                  "input/theme_role_"+name+".csv",
+                  dtype={
+                      "date":str,
+                      "theme_id":str
+                  }
+              )
+
+          v = load("detail").rename(
+              columns={
+                  "6m":"sector_rs_6m"
+              }
+          )
+
+          m = load("membership")
+
+          keys = ["date","key"]
+
+          if (
+              len(v)!=465
+              or len(m)!=1291
+              or v.duplicated(keys).any()
+          ):
+
+              raise ValueError(
+                  "STEP 10-D3 input mismatch"
+              )
+
+          v = v[v["6m_max"]>=80]
+
+          m = m[
+              keys+[
+                  "theme_id",
+                  "theme_name",
+                  "6m"
+              ]
+          ]
+
+          t = v.merge(
+              m,
+              on=keys,
+              validate="one_to_many"
+          )
+
+          t = t[
+              t["6m"]==t["6m_max"]
+          ].copy()
+
+          if (
+              len(t)!=180
+              or t.duplicated(keys).any()
+              or t.date.nunique()!=115
+          ):
+
+              raise ValueError(
+                  "Signal mismatch"
+              )
+
+          if abs(
+              t.return_pct_21.mean()
+              -8.112607483265752
+          )>1e-8:
+
+              raise ValueError(
+                  "Return mismatch"
+              )
+
+          print("STEP 10-D3 BASELINE PASS")
+
+          root = (
+              Path("history/datasets")
+              / DATASET
+              / "days"
+          )
+
+          for day, block in t.groupby("date"):
+
+              x = read_record(
+                  root/(day+".json.gz"),
+                  day,
+                  REBUILT
+              )["data"]
+
+              if (
+                  x["dataset"]!=DATASET
+                  or str(x["theme_snapshot_date"])
+                  !="20261208"
+              ):
+
+                  raise ValueError(day)
+
+              themes = {
+                  str(s["theme_id"]):s
+                  for s in x["themes"]["all"]
+              }
+
+              for i,r in block.iterrows():
+
+                  s = themes[r.theme_id]
+
+                  if (
+                      r.key not in s["member_keys"]
+                      or s["periods"]["6m"]["rs"]
+                      !=r["6m"]
+                  ):
+
+                      raise ValueError(
+                          (day,r.key)
+                      )
+
+                  b = (
+                      s.get("breadth_changes")
+                      or {}
+                  ).get("5") or {}
+
+                  t.at[i,"breadth"] = (
+                      b.get("delta_pp") or {}
+                  ).get("above_ma50")
+
+                  t.at[i,"turn"] = (
+                      s.get("turnover") or {}
+                  ).get("share_delta_pp")
+
+                  t.at[i,"turn_ratio"] = (
+                      s.get("turnover") or {}
+                  ).get("ratio_5_20")
+
+          t.to_csv(
+              output/"theme_flow_detail.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          q = t.dropna(
+              subset=["breadth","turn"]
+          ).copy()
+
+          print("TOTAL:",len(t))
+          print("ELIGIBLE:",len(q))
+          print("MISSING:",len(t)-len(q))
+
+          if q.empty:
+
+              raise ValueError(
+                  "No eligible data"
+              )
+
+          a = q.breadth>0
+
+          b = q.turn>0
+
+          rows = []
+
+          annual = []
+
+          rules = [
+              ("BREADTH",a),
+              ("TURNOVER",b),
+              ("BOTH",a & b)
+          ]
+
+          for rule,g in rules:
+
+              z = (
+                  q.return_pct_21
+                  .groupby([q.date,g])
+                  .mean()
+                  .unstack()
+                  .reindex(columns=[False,True])
+                  .dropna()
+              )
+
+              delta = z[True]-z[False]
+
+              for flag in [True,False]:
+
+                  u = q[g==flag]
+
+                  r = u.return_pct_21
+
+                  rows.append(dict(
+
+                      rule=rule,
+
+                      passed=flag,
+
+                      n=len(u),
+
+                      dates=u.date.nunique(),
+
+                      stocks=u.key.nunique(),
+
+                      themes=u.theme_id.nunique(),
+
+                      avg_pct=r.mean(),
+
+                      median_pct=r.median(),
+
+                      win_pct=100*(r>0).mean(),
+
+                      mae_pct=u.mae_pct_21.mean(),
+
+                      dd5_pct=(
+                          100*(
+                              u.mae_pct_21<=-5
+                          ).mean()
+                      ),
+
+                      ex_top3_pct=(
+                          r.sort_values()
+                          .iloc[:-3]
+                          .mean()
+                      ),
+
+                      matched_dates=len(z),
+
+                      matched_avg_pct=(
+                          z[flag].mean()
+                      ),
+
+                      matched_gap_pp=delta.mean(),
+
+                      matched_median_gap_pp=(
+                          delta.median()
+                      )
+
+                  ))
+
+                  for year in (
+                      "2024",
+                      "2025",
+                      "2026"
+                  ):
+
+                      y = u[
+                          u.date.str.startswith(year)
+                      ]
+
+                      annual.append(dict(
+
+                          rule=rule,
+
+                          passed=flag,
+
+                          year=year,
+
+                          n=len(y),
+
+                          avg_pct=(
+                              y.return_pct_21.mean()
+                          ),
+
+                          median_pct=(
+                              y.return_pct_21.median()
+                          ),
+
+                          win_pct=(
+                              100*(
+                                  y.return_pct_21>0
+                              ).mean()
+                          ),
+
+                          mae_pct=(
+                              y.mae_pct_21.mean()
+                          )
+
+                      ))
+
+          out = pd.DataFrame(rows)
+
+          years = pd.DataFrame(annual)
+
+          if len(out)!=6 or len(years)!=18:
+
+              raise ValueError(
+                  "Comparison count mismatch"
+              )
+
+          if not (
+              out.groupby("rule")["n"]
+              .sum()
+              .eq(len(q))
+              .all()
+          ):
+
+              raise ValueError(
+                  "Group count mismatch"
+              )
+
+          out.to_csv(
+              output/"theme_flow_summary.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          years.to_csv(
+              output/"theme_flow_annual.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          theme_stats = (
+              q.groupby(
+                  ["theme_id","theme_name"]
+              )
+              .agg(
+                  signals=("key","size"),
+                  stocks=("key","nunique"),
+                  mean_pct=("return_pct_21","mean"),
+                  median_pct=("return_pct_21","median"),
+                  mae_pct=("mae_pct_21","mean"),
+                  win_pct=(
+                      "return_pct_21",
+                      lambda r:100*(r>0).mean()
+                  )
+              )
+              .reset_index()
+              .sort_values(
+                  "signals",
+                  ascending=False
+              )
+          )
+
+          theme_stats.to_csv(
+              output/"theme_flow_by_theme.csv",
+              index=False,
+              encoding="utf-8-sig"
+          )
+
+          report = {
+              "step":"10-D4",
+              "source_run":50077434740,
+              "dataset":DATASET,
+              "base_signals":len(t),
+              "valid_signals":len(q),
+              "missing_signals":len(t)-len(q),
+              "period":"6m",
+              "threshold":80,
+              "holding_sessions":21,
+              "theme_selection":"highest eligible 6M RS",
+              "breadth":"5-session change above MA50",
+              "turnover":"5-session vs prior 20-session share",
+              "mapping_basis":REBUILT,
+              "strict_pit_certified":False,
+              "research_only":True,
+              "results":json.loads(
+                  out.to_json(
+                      orient="records"
+                  )
+              )
+          }
+
+          (
+              output/"theme_flow_report.json"
+          ).write_text(
+              json.dumps(
+                  report,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          print("="*70)
+          print("STEP 10-D4 THEME FLOW")
+          print("="*70)
+
+          print(
+              out.round(3).to_string(
+                  index=False
+              )
+          )
+
+          print(
+              years.round(3).to_string(
+                  index=False
+              )
+          )
+
+          print(
+              theme_stats.round(3).to_string(
+                  index=False
+              )
+          )
+
+          with open(
+              os.environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8"
+          ) as f:
+
+              print(
+                  "## STEP 10-D4 Theme Flow",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  f"Eligible: {len(q)} / {len(t)}",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  "Research only - reconstructed theme mapping",
+                  file=f
+              )
+
+              print("",file=f)
+
+              print(
+                  "| Rule | Pass | N | Win % | Mean % | Median % | MAE % | Ex Top3 % | Matched N |",
+                  file=f
+              )
+
+              print(
+                  "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+                  file=f
+              )
+
+              for r in out.itertuples():
+
+                  print(
+                      f"| {r.rule} "
+                      f"| {r.passed} "
+                      f"| {r.n} "
+                      f"| {r.win_pct:.2f} "
+                      f"| {r.avg_pct:.2f} "
+                      f"| {r.median_pct:.2f} "
+                      f"| {r.mae_pct:.2f} "
+                      f"| {r.ex_top3_pct:.2f} "
+                      f"| {r.matched_dates} |",
+                      file=f
+                  )
+
+          print("STEP 10-D4 PASS")
+
+          PY
+
+      - name: Upload theme flow results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vcp-theme-flow-results
+          path: output/
+          retention-days: 30
+          if-no-files-found: error
