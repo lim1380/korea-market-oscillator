@@ -53,7 +53,64 @@ jobs:
         run: |
           set -euo pipefail
 
-          python scripts/dashboard_v2.py build
+          python - <<'PY'
+          from pathlib import Path
+          from datetime import datetime
+
+          files = sorted(
+              Path("data/v2/days").glob("*.csv.gz")
+          )
+
+          dates = [
+              datetime.strptime(
+                  p.name[:8], "%Y%m%d"
+              )
+              for p in files
+          ]
+
+          if len(dates) != 807:
+              raise ValueError(
+                  f"Expected 807 snapshots, got {len(dates)}"
+              )
+
+          span = (
+              dates[-1] - dates[0]
+          ).days + 1
+
+          src = Path(
+              "scripts/dashboard_v2.py"
+          ).read_text(
+              encoding="utf-8"
+          )
+
+          old = "for i in range(1200):"
+
+          if src.count(old) != 1:
+              raise ValueError(
+                  "Unexpected dashboard source"
+              )
+
+          code = src.replace(
+              old,
+              f"for i in range({span}):"
+          )
+
+          Path(
+              "scripts/rebuild_e2.py"
+          ).write_text(
+              code,
+              encoding="utf-8"
+          )
+
+          print("Calendar days:", span)
+          print("Trading days:", len(dates))
+          print("First date:", dates[0])
+          print("Last date:", dates[-1])
+          print("STEP 10-E2 HISTORY FIX PASS")
+
+          PY
+
+          python scripts/rebuild_e2.py build
 
           test -f web/data/dashboard.json
 
