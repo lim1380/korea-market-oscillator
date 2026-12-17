@@ -1,0 +1,245 @@
+name: PIT Event Classification
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: PIT Universe Audit Run ID
+        required: true
+        default: '50041183989'
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: pit-event-classification
+  cancel-in-progress: false
+
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download STEP 10-B1 report
+        uses: actions/download-artifact@v4
+        with:
+          name: pit-universe-audit-report
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run_id }}
+          path: input
+
+      - name: Classify historical events
+        shell: bash
+        working-directory: input
+        env:
+          SOURCE_RUN: ${{ inputs.source_run_id }}
+        run: |
+          set -euo pipefail
+
+          python - <<'PY'
+          import csv
+          import json
+          import os
+          from collections import Counter, defaultdict
+          from pathlib import Path
+
+          events = defaultdict(dict)
+
+          with open(
+              "events.csv",
+              encoding="utf-8-sig",
+              newline=""
+          ) as f:
+
+              for r in csv.DictReader(f):
+
+                  group = events[r["day"], r["key"]]
+
+                  if r["event"] in group:
+                      raise ValueError("Duplicate event")
+
+                  group[r["event"]] = r
+
+          if not events:
+              raise ValueError("Empty event source")
+
+          counts = Counter()
+
+          moves = {
+              "disappearances": "EXIT",
+              "new_keys": "ENTRY",
+              "reappearances": "RETURN"
+          }
+
+          links = {
+              (d,k.split(":")[1],moves[e])
+              for (d,k),g in events.items()
+              for e in g
+              if e in moves
+          }
+
+          with open(
+              "review.csv",
+              "w",
+              encoding="utf-8-sig",
+              newline=""
+          ) as f:
+
+              w = csv.writer(f)
+
+              w.writerow([
+                  "day",
+                  "key",
+                  "label",
+                  "ref_ratio",
+                  "share_ratio",
+                  "events"
+              ])
+
+              for (d,k),g in sorted(events.items()):
+
+                  r = next(iter(g.values()))
+                  p = s = None
+
+                  if len(g) == 1 and r["event"] in moves:
+
+                      label = moves[r["event"]]
+
+                      other = {
+                          "ENTRY":"EXIT",
+                          "EXIT":"ENTRY"
+                      }.get(label)
+
+                      if (d,k.split(":")[1],other) in links:
+                          label = "TRANSFER_" + label
+
+                  elif "reference_gap_share_change" in g:
+
+                      if "share_change" not in g:
+                          raise ValueError("Missing share event")
+
+                      p = float(r["ref"]) / float(r["prev_close"])
+                      s = float(r["shares"]) / float(r["prev_shares"])
+
+                      label = (
+                          "INVERSE"
+                          if abs(p*s-1) <= .01
+                          else "MIXED"
+                      )
+
+                  elif "reference_gap_unexplained" in g:
+
+                      p = float(r["ref"]) / float(r["prev_close"])
+                      label = "REF_ONLY"
+
+                  elif "large_gap_no_reference" in g:
+
+                      label = "NO_REF"
+
+                  elif set(g) == {"share_change"}:
+
+                      label = "SHARES_ONLY"
+
+                  else:
+
+                      raise ValueError(str(g))
+
+                  counts[label] += 1
+
+                  w.writerow([
+                      d,k,label,p,s,
+                      "|".join(sorted(g))
+                  ])
+
+          total = sum(counts.values())
+
+          if total != len(events):
+              raise ValueError("Event count mismatch")
+
+          if counts["TRANSFER_ENTRY"] != counts["TRANSFER_EXIT"]:
+              raise ValueError("Transfer pair mismatch")
+
+          if os.environ["SOURCE_RUN"] == "50041183989":
+
+              expected = {
+                  "SHARES_ONLY": 5218,
+                  "ENTRY": 397,
+                  "INVERSE": 415,
+                  "REF_ONLY": 578,
+                  "EXIT": 245,
+                  "MIXED": 143,
+                  "TRANSFER_EXIT": 3,
+                  "TRANSFER_ENTRY": 3
+              }
+
+              if dict(counts) != expected:
+                  raise ValueError(
+                      "Baseline classification mismatch"
+                  )
+
+          report = {
+              "step": "10-B2",
+              "source_run": os.environ["SOURCE_RUN"],
+              "unique_events": total,
+              "classification": dict(counts),
+              "corporate_actions_confirmed": False,
+              "price_adjustment_applied": False,
+              "strict_pit_certified": False,
+              "status": "PASS"
+          }
+
+          Path("classification.json").write_text(
+              json.dumps(
+                  report,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          print("=" * 55)
+          print("STEP 10-B2 EVENT CLASSIFICATION")
+          print("=" * 55)
+
+          for label,n in counts.most_common():
+              print(f"{label:25s} {n:8,d}")
+
+          print("-" * 55)
+          print("TOTAL:", total)
+          print("STEP 10-B2 PASS")
+
+          with open(
+              os.environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8"
+          ) as f:
+
+              print("## STEP 10-B2 PASS", file=f)
+              print("", file=f)
+              print("| Classification | Count |", file=f)
+              print("|---|---:|", file=f)
+
+              for label,n in counts.most_common():
+                  print(f"| {label} | {n:,} |", file=f)
+
+              print(f"| **TOTAL** | **{total:,}** |", file=f)
+
+          PY
+
+      - name: Upload classification report
+        uses: actions/upload-artifact@v4
+        with:
+          name: pit-event-classification-report
+          path: |
+            input/review.csv
+            input/classification.json
+          retention-days: 30
+          if-no-files-found: error
