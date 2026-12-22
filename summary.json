@@ -1,6 +1,6 @@
 {
-  "market_date": "20261218",
-  "features_complete": 2566,
+  "market_date": "20261221",
+  "features_complete": 2565,
   "memberships": 3944,
   "categories": {
     "WATCH": 3686,
@@ -9,14 +9,14 @@
     "SUPPLY": 25
   },
   "source_statuses": {
-    "ready": 2566,
+    "ready": 2565,
     "excluded": 200,
-    "no_periodic_report": 6
+    "no_periodic_report": 7
   },
   "reference_archive": 84,
   "references_active": 84,
   "reference_review_due": 1,
   "reused": 2563,
-  "new_success": 3,
-  "api_calls": 228
+  "new_success": 2,
+  "api_calls": 227
 }
